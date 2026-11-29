@@ -17,8 +17,8 @@ import { parseReadingPrefs, READING_KEY, type SectionId } from "./reading";
 type Connection = { server: string; configured: boolean };
 const themes = [
   { id: "system", label: "跟随系统" },
-  { id: "light", label: "云白" },
-  { id: "dark", label: "深海蓝" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
   { id: "emerald", label: "翡翠绿" },
   { id: "violet", label: "暮光紫" },
 ] as const;
@@ -159,6 +159,11 @@ export default function App() {
     if (!display.ready || display.busy || display.mode !== "panel" || !display.shown || !root || !body || editing || !connection?.configured) return;
     const content = body.parentElement!;
     content.scrollTop = 0;
+    const navigation = root.querySelector<HTMLElement>(".widget-navigation");
+    const reserveNavigation = () => {
+      content.style.scrollPaddingTop = `${navigation ? navigation.offsetHeight + 8 : 0}px`;
+    };
+    reserveNavigation();
     let disposed = false;
     let revision = 0;
     let timer: number | undefined;
@@ -169,12 +174,13 @@ export default function App() {
       void display.fitHeight(height);
     };
     const observer = new ResizeObserver(() => {
+      reserveNavigation();
       const current = ++revision;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => void fit(current), 80);
     });
     observer.observe(body);
-    root.querySelectorAll(".titlebar, .bottom").forEach(element => observer.observe(element));
+    root.querySelectorAll(".titlebar, .bottom, .widget-navigation").forEach(element => observer.observe(element));
     return () => { disposed = true; observer.disconnect(); if (timer !== undefined) window.clearTimeout(timer); };
   }, [display.ready, display.busy, display.mode, display.shown, display.fitHeight, view, settingsOpen, editing, connection?.configured]);
 
@@ -275,12 +281,14 @@ export default function App() {
       <section className="content" aria-label="运行概览">
         <div className="content-body" ref={contentBody}>
         {settingsOpen ? <WidgetSettings version={version} reading={reading} onReading={setReading} prefs={display.prefs} currencies={groups.map(group => group.currency)} onPrefs={display.updatePrefs} onReset={display.reset} onClose={closeSettings} onConnection={() => { setSettingsOpen(false); setEditing(true); setError(""); setToken(""); }} /> : <>
-        <div className="view-tabs" role="tablist" aria-label="显示内容">{views.map(item => <button key={item} type="button" role="tab" className={view === item ? "selected" : ""} aria-selected={view === item} onClick={() => setView(item)}>{viewLabels[item]}{item === "alerts" && attentionCount > 0 && <span className="alert-count" aria-label={`${attentionCount} 项提醒`}>{attentionCount}</span>}</button>)}</div>
+        <div className="widget-navigation">
+          <div className="view-tabs" role="tablist" aria-label="显示内容">{views.map(item => <button key={item} type="button" role="tab" className={view === item ? "selected" : ""} aria-selected={view === item} onClick={() => setView(item)}>{viewLabels[item]}{item === "alerts" && attentionCount > 0 && <span className="alert-count" aria-label={`${attentionCount} 项提醒`}>{attentionCount}</span>}</button>)}</div>
+          {view !== "accounts" && <div className="period-bar"><div><span className="eyebrow">{view === "ranking" ? "排行统计" : view === "analysis" ? "用量分析" : "统计周期"}</span><small className="period-date">{overview ? `${overview.date} · 北京时间` : "北京时间"}</small></div><div className="period-tabs" role="group" aria-label="统计周期">{([[1, "今日"], [7, "近 7 天"], [30, "近 30 天"]] as const).map(([value, label]) => <button key={value} type="button" className={days === value ? "selected" : ""} aria-pressed={days === value} disabled={legacy && value !== 1} onClick={() => setDays(value)}>{label}</button>)}</div></div>}
+        </div>
         {(view === "overview" || view === "accounts") && <OverviewSection id="assets" title="账户资产" meta={"上游采集 · 今日消费"} collapsible={view === "overview"} collapsed={reading.collapsed.includes("assets")} onCollapse={collapseSection}>
           <AccountAssets overview={overview} now={now} />
           <button type="button" className="section-open" onClick={()=>openDashboard("accounts")}>在控制台查看账户 →</button>
         </OverviewSection>}
-        {view !== "accounts" && <div className="period-bar"><div><span className="eyebrow">{view === "ranking" ? "排行统计" : view === "analysis" ? "用量分析" : "统计周期"}</span><small className="period-date">{overview ? `${overview.date} · 北京时间` : "北京时间"}</small></div><div className="period-tabs" role="group" aria-label="统计周期">{([[1, "今日"], [7, "近 7 天"], [30, "近 30 天"]] as const).map(([value, label]) => <button key={value} type="button" className={days === value ? "selected" : ""} aria-pressed={days === value} disabled={legacy && value !== 1} onClick={() => setDays(value)}>{label}</button>)}</div></div>}
         {view === "overview" && <OverviewSection id="usage" title="用量概览" meta={days === 1 ? "今日" : `近 ${days} 天`} collapsible={view === "overview"} collapsed={reading.collapsed.includes("usage")} onCollapse={collapseSection}>
           <div className="hero"><span>Token 总量</span><strong>{input != null && output != null ? count(input + output) : "—"}</strong><small>{input != null && output != null ? `输入 ${count(input)}  ·  输出 ${count(output)}` : "等待读取用量"}</small></div>
           <div className="quick-stats"><div><span>请求</span><strong>{requests != null ? count(requests) : "—"}</strong></div><div><span>错误</span><strong>{period ? count(period.errors) : "—"}</strong></div><div><span>费用估算</span><strong>{estimatedCost}</strong></div></div>

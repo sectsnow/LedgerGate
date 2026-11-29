@@ -52,8 +52,10 @@ test("分区保存设置只覆盖当前区字段，保留服务器其他参数�
 test("首页只提示当前异常，暂停账户、手动禁用渠道和正常待发送不算问题",()=>{
   const data={accounts:[{account:{id:1,name:"暂停",enabled:false,status:"error",warnings:"old"}},{account:{id:2,name:"余额低",enabled:true,status:"low",warnings:""}}],channels:[{channel:{id:1,name:"禁用",enabled:false},monitoring_paused:false,cooldown_until:"2099-01-01T00:00:00Z"},{channel:{id:2,name:"冷却",enabled:true},monitoring_paused:false,cooldown_until:"2099-01-01T00:00:00Z"}],alerts:{items:[{id:1,title:"等待发送",delivery:"pending"},{id:2,title:"失败",delivery:"failed"}],pending:2}};
   assert.deepEqual(dashboardIssues(data,Date.parse("2026-11-25")).map(row=>row.id),["account-2","channel-2","alert-2"]);
+  assert.deepEqual(dashboardIssues(data,Date.parse("2026-11-25")).map(row=>row.tone),["warning","warning","danger"]);
   data.channels.push({channel:{id:3,name:"自动停用",enabled:false,auto_disabled_reason:"auth"},monitoring_paused:false,cooldown_until:"2000-01-01T00:00:00Z"});
   assert.equal(dashboardIssues(data,Date.parse("2026-11-25")).find(row=>row.id==="channel-3")?.detail,"渠道已自动停用，请检查后手动恢复");
+  assert.equal(dashboardIssues(data,Date.parse("2026-11-25")).find(row=>row.id==="channel-3")?.tone,"danger");
   data.channels[2].monitoring_paused=true;
   assert.equal(dashboardIssues(data,Date.parse("2026-11-25")).some(row=>row.id==="channel-3"),false);
 });

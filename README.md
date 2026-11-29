@@ -57,7 +57,7 @@
 ```yaml
 services:
   ledgergate:
-    image: ghcr.io/sectsnow/ledgergate:0.1.17
+    image: ghcr.io/sectsnow/ledgergate:0.1.18
     restart: unless-stopped
     ports:
       - "8081:8080"

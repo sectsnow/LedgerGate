@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { Activity, Coins, Hash, Network, Receipt, Wallet } from "lucide-react";
+import { Activity, CircleCheck, Coins, Hash, Network, Receipt, TriangleAlert, Wallet } from "lucide-react";
 import { channelEnabled, type Data } from "./api";
 import { Stat, compact, financialAmount, money } from "./WorkspaceStats";
 import RequestTrend from "./RequestTrend";
@@ -32,8 +32,8 @@ export default function Dashboard({data,navigate,dialog,addAccount}:{data:Data;n
     {!data.accounts.length && !data.channels.length && <section className="panel dashboard-onboarding"><h2>开始接入 LedgerGate</h2><p>接入上游账户或直连渠道，再配置模型路由和网关密钥。</p><div className="inline-actions"><button className="primary" onClick={addAccount}>接入上游账户</button><button className="secondary" onClick={()=>navigate("channels")}>配置直连渠道</button><button className="secondary" onClick={()=>navigate("keys")}>客户端接入说明</button></div></section>}
     <div className="dashboard-middle">
       <section className="panel traffic"><div className="panel-heading"><div><h2>今日请求与用量</h2><p>北京时间零点至当前 · 按小时汇总</p></div></div><RequestTrend points={selected.points}/></section>
-      <section className="panel dashboard-attention"><div className="panel-heading"><h2>需要处理的问题</h2><span>{issues.length ? `${issues.length} 项` : "状态正常"}</span></div>
-        {issues.length ? <ul>{issues.slice(0,5).map(issue=><li key={issue.id}><button onClick={()=>navigate(issue.page)}><strong>{issue.title}</strong><span>{issue.detail}</span></button></li>)}</ul> : <p className="dashboard-healthy">当前没有需要处理的账户、渠道或通知异常。</p>}
+      <section className="panel dashboard-attention"><div className="panel-heading"><h2><span className={`attention-icon${issues.length ? "" : " is-healthy"}`} aria-hidden="true">{issues.length ? <TriangleAlert size={16}/> : <CircleCheck size={16}/>}</span>需要处理的问题</h2><span className={`attention-count${issues.length ? "" : " is-healthy"}`}>{issues.length ? `${issues.length} 项` : "状态正常"}</span></div>
+        {issues.length ? <ul>{issues.slice(0,5).map(issue=><li key={issue.id}><button data-tone={issue.tone} onClick={()=>navigate(issue.page)}><strong>{issue.title}</strong><span>{issue.detail}</span></button></li>)}</ul> : <p className="dashboard-healthy">当前没有需要处理的账户、渠道或通知异常。</p>}
         {issues.length>5 && <p className="field-hint dashboard-more">显示前 5 项，其余可进入账户、渠道和监控中心查看。</p>}
         <div className="dashboard-shortcuts"><a href="#accounts">上游账户</a><a href="#channels">转发渠道</a><a href="#monitor/alerts">监控中心</a></div>
       </section>

@@ -10,17 +10,17 @@ export type RequestTrendPoint = {
 };
 export type RequestTrendMetric = "requests" | "tokens" | "cost";
 type TrendKey = "requests" | "errors" | "input_tokens" | "output_tokens" | "cost_micros";
-export const requestTrendMetrics: Record<RequestTrendMetric, { label: string; series: { key: TrendKey; label: string; color: string; dashed?: boolean }[] }> = {
+export const requestTrendMetrics: Record<RequestTrendMetric, { label: string; series: { key: TrendKey; label: string; color: string; marker: "circle" | "square" }[] }> = {
   requests: { label: "请求量", series: [
-    { key: "requests", label: "总请求", color: "var(--data-traffic)" },
-    { key: "errors", label: "失败／取消", color: "var(--danger)", dashed: true },
+    { key: "requests", label: "总请求", color: "var(--data-traffic)", marker: "circle" },
+    { key: "errors", label: "失败／取消", color: "var(--danger)", marker: "square" },
   ] },
   tokens: { label: "Token 用量", series: [
-    { key: "input_tokens", label: "输入 Token", color: "var(--data-usage)" },
-    { key: "output_tokens", label: "输出 Token", color: "var(--data-balance)", dashed: true },
+    { key: "input_tokens", label: "输入 Token", color: "var(--data-usage)", marker: "circle" },
+    { key: "output_tokens", label: "输出 Token", color: "var(--usage-secondary)", marker: "square" },
   ] },
   cost: { label: "费用估算", series: [
-    { key: "cost_micros", label: "估算费用", color: "var(--data-cost)" },
+    { key: "cost_micros", label: "估算费用", color: "var(--data-cost)", marker: "circle" },
   ] },
 };
 

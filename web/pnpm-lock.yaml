@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@fontsource-variable/geist':
-        specifier: 5.1.0
-        version: 5.1.0
       lucide-react:
         specifier: 0.468.0
         version: 0.468.0(react@19.1.0)
@@ -277,9 +274,6 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
-
-  '@fontsource-variable/geist@5.1.0':
-    resolution: {integrity: sha512-toLlH0s/mzypMKPR8gUZW2cNTJ77/oVFTcz3fGZ149acC2LkNpa78Vn8qATqeXH2Rwl5zuCc425X/vzFlnz3VA==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -836,8 +830,6 @@ snapshots:
 
   '@esbuild/win32-x64@0.25.12':
     optional: true
-
-  '@fontsource-variable/geist@5.1.0': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

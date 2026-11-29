@@ -34,7 +34,7 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
     if (scrollFrame.current != null) cancelAnimationFrame(scrollFrame.current);
   }, []);
 
-  async function move(group: Group, sourceID: number, targetID: number) {
+  async function move(group: Group, sourceID: number, targetID: number, settled?: Promise<void>) {
     const from = group.routes.findIndex((route) => route.id === sourceID);
     const to = group.routes.findIndex((route) => route.id === targetID);
     if (saving.current || from < 0 || to < 0 || from === to) return;
@@ -44,11 +44,11 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
     setSavingGroup(group.id);
     setMessage(null);
     try {
-      await api(`/groups/${group.id}/order`, "PATCH", {
+      await Promise.all([api(`/groups/${group.id}/order`, "PATCH", {
         strategy: group.strategy,
         route_ids: routes.map((route) => route.id),
         expected_routes: group.routes.map(({ id, priority, weight }) => ({ id, priority, weight })),
-      });
+      }), settled]);
       try {
         await refresh();
         setMessage({ groupID: group.id, error: false, text: "顺序已保存" });
@@ -161,7 +161,9 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
         const target = session.rows.find((row) => row.id === targetID)!;
         releasePointer();
         setDrag({ ...session, targetID, released: true, offsetY: target.top < source.top ? target.top - source.top : target.bottom - source.bottom });
-        void move(session.group, session.sourceID, targetID);
+        // 等待归位动画，避免快速响应提前移除拖拽状态。
+        const settled = new Promise<void>(resolve => window.setTimeout(resolve, window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 320));
+        void move(session.group, session.sourceID, targetID, settled);
       },
       onPointerCancel: cancel,
       onLostPointerCapture() { if (pointer.current) cancel(); },

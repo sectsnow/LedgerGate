@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { version } from "../package.json";
 import {
@@ -66,7 +66,6 @@ import {
   type Settings,
   type UpstreamRate,
 } from "./api";
-import "@fontsource-variable/geist";
 import CopyButton from "./CopyButton";
 import ImportChannels from "./ImportChannels";
 import GenerateModels from "./GenerateModels";
@@ -113,16 +112,16 @@ import "./workspace-layout.css";
 import { settingsSection, type SettingsSection } from "./settingsSection";
 
 const pages = [
-  { id:"overview", name:"运行概览", icon:LayoutDashboard, group:"总览" },
-  { id:"analytics", name:"统计分析", icon:ChartNoAxesCombined, group:"分析与排障" },
-  { id:"requests", name:"请求记录", icon:Activity, group:"分析与排障" },
-  { id:"accounts", name:"上游账户", icon:Server, group:"接入与调度" },
-  { id:"channels", name:"转发渠道", icon:Network, group:"接入与调度" },
-  { id:"models", name:"模型路由", icon:Workflow, group:"接入与调度" },
-  { id:"model-tests", name:"模型测试", icon:FlaskConical, group:"接入与调度" },
-  { id:"keys", name:"网关密钥", icon:KeyRound, group:"接入与调度" },
-  { id:"monitor", name:"监控中心", icon:Bell, group:"监控与系统" },
-  { id:"settings", name:"系统设置", icon:Settings2, group:"监控与系统" },
+  { id:"overview", name:"运行概览", icon:LayoutDashboard, group:"总览", tone:"traffic" },
+  { id:"analytics", name:"统计分析", icon:ChartNoAxesCombined, group:"分析与排障", tone:"usage" },
+  { id:"requests", name:"请求记录", icon:Activity, group:"分析与排障", tone:"traffic" },
+  { id:"accounts", name:"上游账户", icon:Server, group:"接入与调度", tone:"balance" },
+  { id:"channels", name:"转发渠道", icon:Network, group:"接入与调度", tone:"balance" },
+  { id:"models", name:"模型路由", icon:Workflow, group:"接入与调度", tone:"usage" },
+  { id:"model-tests", name:"模型测试", icon:FlaskConical, group:"接入与调度", tone:"usage" },
+  { id:"keys", name:"网关密钥", icon:KeyRound, group:"接入与调度", tone:"cost" },
+  { id:"monitor", name:"监控中心", icon:Bell, group:"监控与系统", tone:"cost" },
+  { id:"settings", name:"系统设置", icon:Settings2, group:"监控与系统", tone:"neutral" },
 ];
 const strategyNames: Record<string, string> = {
   manual: "手动选择",
@@ -418,7 +417,14 @@ function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [loginNotice, setLoginNotice] = useState("");
   const [page, setPage] = useState(() => workspacePage(location.hash.slice(1)));
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState({ text: "" });
+  const message = notice.text;
+  const setMessage = useCallback((text: string) => setNotice({ text }), []);
+  useEffect(() => {
+    if (!notice.text) return;
+    const timer = window.setTimeout(() => setNotice({ text: "" }), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [loading, setLoading] = useState(false);
   const [accountEdit, setAccountEdit] = useState<AccountRow | "new" | null>(
     null,
@@ -535,6 +541,7 @@ function App() {
   const selectedAccount = data?.accounts?.find(
     (row) => row.account.id === Number(accountID),
   )?.account;
+  const pageTitle = accountID ? `${selectedAccount?.name || "账户"}的渠道` : current.name;
   const badAccounts =
     data?.accounts?.filter(
       (r) => r.account.enabled && ["low", "error"].includes(r.account.status),
@@ -572,7 +579,7 @@ function App() {
                 aria-current={current.id === p.id ? "page" : undefined}
                 className={current.id === p.id ? "active" : ""}
               >
-                <p.icon size={19} aria-hidden="true" />
+                <span className="nav-category-icon" data-tone={p.tone} aria-hidden="true"><p.icon size={18} /></span>
                 <span>{p.name}</span>
                 {p.id === "accounts" && badAccounts > 0 && (
                   <em>{badAccounts}</em>
@@ -595,41 +602,21 @@ function App() {
         </div>
       </aside>
       <main>
-        <div className="topbar">
-          <span>
-            工作空间
-            <ChevronRight size={14} />
-            <strong>{current.name}</strong>
-          </span>
-          <div className="topbar-actions">
-          <button
-            className="mobile-logout icon-button"
-            aria-label="退出登录"
-            onClick={() => void logout()}
-          >
-            <LogOut size={17} />
-          </button>
-          </div>
-        </div>
-        <div className="page-content">
-          {accountID && (
-            <button
-              className="text-button account-back"
-              onClick={() => navigate("accounts")}
-            >
-              <ArrowLeft size={15} />
-              返回上游账户
-            </button>
-          )}
+        <header className="topbar">
           <div className="page-header">
             <div>
-              <h1>
-                {accountID
-                  ? `${selectedAccount?.name || "账户"}的渠道`
-                  : current.name}
-              </h1>
+              {accountID && (
+                <button
+                  className="text-button account-back"
+                  onClick={() => navigate("accounts")}
+                >
+                  <ArrowLeft size={15} />
+                  返回上游账户
+                </button>
+              )}
+              <h1 title={pageTitle}>{pageTitle}</h1>
               {selectedAccount && (
-                <p className="account-channel-site">
+                <p className="account-channel-site" title={selectedAccount.base_url}>
                   {selectedAccount.base_url}
                 </p>
               )}
@@ -711,8 +698,17 @@ function App() {
                   添加模型
                 </button>
               )}
+              <button
+                className="mobile-logout icon-button"
+                aria-label="退出登录"
+                onClick={() => void logout()}
+              >
+                <LogOut size={17} />
+              </button>
             </div>
           </div>
+        </header>
+        <div className="page-content">
           {message && (
             <div className="notice" role="status">
               <span>{message}</span>
@@ -1060,7 +1056,7 @@ function AccountCard({
       <AccountGroups account={account} />
       <AccountCollection account={account} />
       {account.last_error && <p className="card-error">{account.last_error}</p>}
-      {account.warnings && <p className="card-error">{account.warnings}</p>}
+      {account.warnings && <p className="card-warning">{account.warnings}</p>}
       <div className="account-card-bottom">
         {actions || (
           <button className="text-button" onClick={onClick}>
@@ -1564,7 +1560,7 @@ function AccountDetail({
   }
   return (
     <Dialog title={account.name} close={close}>
-      {account.warnings && <p className="form-error">{account.warnings}</p>}
+      {account.warnings && <p className="card-warning">{account.warnings}</p>}
       <div className="tabs">
         {[
           ["history", "余额历史"],

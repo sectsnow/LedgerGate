@@ -25,3 +25,12 @@ test("unknown costs stay distinct from zero and partial estimated subtotals", ()
   assert.equal(requestTrendValue({ requests: 3, cost_micros: 0 }, "cost_micros"), null);
   for (const key of ["errors", "input_tokens", "output_tokens", "cost_micros"]) assert.equal(requestTrendValue({ requests: 3 }, key), null);
 });
+
+test("trend colors follow the metric meaning and paired series have different markers", () => {
+  assert.deepEqual(requestTrendMetrics.requests.series.map(item => item.color), ["var(--data-traffic)", "var(--danger)"]);
+  assert.deepEqual(requestTrendMetrics.tokens.series.map(item => item.color), ["var(--data-usage)", "var(--usage-secondary)"]);
+  assert.equal(requestTrendMetrics.cost.series[0].color, "var(--data-cost)");
+  for (const metric of [requestTrendMetrics.requests, requestTrendMetrics.tokens]) {
+    assert.equal(new Set(metric.series.map(item => item.marker)).size, 2);
+  }
+});

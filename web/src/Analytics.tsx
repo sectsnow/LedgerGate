@@ -31,7 +31,7 @@ export default function Analytics({data,tab,navigate}:{data:Data;tab:string;navi
       <Stat label="所选时段请求" tone="traffic" value={compact(totals.requests)} icon={<Activity size={18}/>} note={`${totals.errors} 次失败／取消`} />
       <Stat label="所选时段 Token" tone="usage" value={compact(totals.input_tokens+totals.output_tokens)} icon={<Hash size={18}/>} note={`输入 ${compact(totals.input_tokens)} · 输出 ${compact(totals.output_tokens)}`} />
       <Stat label="所选时段费用估算" tone="cost" value={totals.requests>0 && totals.cost_unknown_requests>=totals.requests ? "—" : `$${money(totals.cost_micros/1e6)}`} icon={<Coins size={18}/>} note={`${totals.cost_unknown_requests} 次费用未知，未计入估算`} />
-      <Stat label="所选时段错误率" tone="traffic" value={totals.requests ? `${(totals.errors/totals.requests*100).toFixed(1)}%` : "—"} icon={<CircleAlert size={18}/>} note="按已结束请求统计，包含失败与客户端断开" />
+      <Stat label="所选时段错误率" tone="danger" value={totals.requests ? `${(totals.errors/totals.requests*100).toFixed(1)}%` : "—"} icon={<CircleAlert size={18}/>} note="按已结束请求统计，包含失败与客户端断开" />
     </div>
     {typeof period!=="object" && period!==1 && period!=="today" && data.settings.request_summary_retention_days<period && <p className="field-hint">汇总保留 {data.settings.request_summary_retention_days} 天，所选时段可能不完整。</p>}
     {(tab==="summary" || tab==="usage") && <section className="panel traffic analytics-trend"><div className="panel-heading"><div><h2>请求与用量趋势</h2><p>{selected.label} · {period===1 || period==="today" ? "按小时汇总" : "按自然日汇总"}</p></div></div><RequestTrend points={selected.points}/></section>}

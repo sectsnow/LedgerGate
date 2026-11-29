@@ -17,6 +17,7 @@ test("every theme has readable text, controls, statuses and code colors", () => 
     ["--accent", "--surface"], ["--accent", "--accent-soft"], ["--on-accent", "--accent"],
     ["--success", "--success-soft"], ["--warning", "--warning-soft"], ["--danger", "--danger-soft"],
     ["--info", "--info-soft"], ["--purple", "--purple-soft"],
+    ["--usage-secondary", "--surface"], ["--usage-secondary", "--surface-alt"],
     ...dataTones.flatMap(tone => [
       [`--data-${tone}`, `--data-${tone}-soft`], [`--data-${tone}`, "--surface"],
       ["--text", `--data-${tone}-soft`], ["--text-muted", `--data-${tone}-soft`],
@@ -36,6 +37,33 @@ test("data categories retain distinct colors with matching tinted surfaces", () 
   for (const theme of themes) {
     assert.equal(new Set(dataTones.map(tone => theme.colors[`--data-${tone}`])).size, 4, theme.id);
     assert.equal(new Set(dataTones.map(tone => theme.colors[`--data-${tone}-soft`])).size, 4, theme.id);
+    assert.equal(theme.colors["--data-balance"], theme.colors["--success"]);
+    assert.equal(theme.colors["--data-traffic"], theme.colors["--accent"]);
+    assert.equal(theme.colors["--data-usage"], theme.colors["--purple"]);
+    assert.equal(theme.colors["--data-cost"], theme.colors["--warning"]);
+  }
+});
+
+test("glass chrome stays readable over black and white content", () => {
+  function composite(tint, background) {
+    const channels = tint.slice(1).match(/../g).map(value => parseInt(value, 16));
+    const backdrop = background.slice(1).match(/../g).map(value => parseInt(value, 16));
+    const alpha = channels[3] / 255;
+    return "#" + channels.slice(0, 3).map((value, index) => Math.round(value * alpha + backdrop[index] * (1 - alpha)).toString(16).padStart(2, "0")).join("");
+  }
+  for (const theme of themes) {
+    for (const backdrop of ["#000000", "#ffffff"]) {
+      const background = composite(theme.colors["--chrome-tint"], backdrop);
+      for (const foreground of ["--chrome-text", "--chrome-muted", "--chrome-accent", "--chrome-success", "--chrome-warning", "--chrome-danger", "--chrome-purple"]) {
+        const a = luminance(theme.colors[foreground]), b = luminance(background);
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        assert(ratio >= 4.5, `${theme.id}: ${foreground} on glass over ${backdrop} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+    for (const [foreground, background] of [["--on-accent", "--chrome-accent"], ["--on-warning", "--chrome-warning"], ["--on-danger", "--chrome-danger"]]) {
+      const a = luminance(theme.colors[foreground]), b = luminance(theme.colors[background]);
+      assert((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5, `${theme.id}: ${foreground} on ${background}`);
+    }
   }
 });
 

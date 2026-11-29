@@ -98,12 +98,12 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
       <div className="request-log-metrics">
         <Metric icon={<Timer size={16} />} label="总耗时" value={duration(row.duration_ms)} />
         <Metric icon={<Radio size={16} />} label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
-        {!small && <Metric tone="balance" icon={<FileInput size={16} />} label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入，以下缓存数量已包含在总量中。" />}
-        {!small && <Metric tone="balance" icon={<FileText size={16} />} label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />}
-        {!small && <Metric tone="balance" icon={<HardDriveDownload size={16} />} label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />}
-        {!small && <Metric tone="balance" icon={<Percent size={16} />} label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />}
-        {!small && <Metric tone="balance" icon={<HardDriveUpload size={16} />} label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />}
-        {!small && <Metric tone="balance" icon={<FileOutput size={16} />} label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />}
+        {!small && <Metric tone="usage" icon={<FileInput size={16} />} label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入，以下缓存数量已包含在总量中。" />}
+        {!small && <Metric tone="usage" icon={<FileText size={16} />} label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />}
+        {!small && <Metric tone="usage" icon={<HardDriveDownload size={16} />} label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />}
+        {!small && <Metric tone="usage" icon={<Percent size={16} />} label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />}
+        {!small && <Metric tone="usage" icon={<HardDriveUpload size={16} />} label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />}
+        {!small && <Metric tone="usage" icon={<FileOutput size={16} />} label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />}
         <Metric icon={<Gauge size={16} />} label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
         <Metric tone="cost" icon={<Coins size={16} />} label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
       </div>

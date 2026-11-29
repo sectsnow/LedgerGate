@@ -3,6 +3,12 @@ import { requestTrendPath, requestTrendSegments } from "./requestTrendPath";
 import { requestTrendFormat, requestTrendMetrics, requestTrendValue } from "./requestTrendData";
 import type { RequestTrendMetric, RequestTrendPoint } from "./requestTrendData";
 
+function TrendMarker({ x, y, color, marker }: { x: number; y: number; color: string; marker: "circle" | "square" }) {
+  return marker === "square"
+    ? <rect className="request-trend-marker" x={x - 3} y={y - 3} width={6} height={6} rx={1} style={{ stroke: color }} />
+    : <circle className="request-trend-marker" cx={x} cy={y} r={3} style={{ stroke: color }} />;
+}
+
 export default function RequestTrend({ points }: { points: RequestTrendPoint[] }) {
   const container = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -57,7 +63,7 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
       <div className="balance-period" role="group" aria-label="请求趋势指标">
         {(["requests", "tokens", "cost"] as const).map(value => <button key={value} aria-pressed={metric === value} onClick={() => { setMetric(value); setActiveIndex(null); }}>{requestTrendMetrics[value].label}</button>)}
       </div>
-      <div className="request-trend-legends">{series.map(item => <span key={item.key}><i style={{ borderColor: item.color, borderTopStyle: item.dashed ? "dashed" : "solid" }} />{item.label}</span>)}</div>
+      <div className="request-trend-legends">{series.map(item => <span key={item.key}><svg viewBox="0 0 12 12" aria-hidden="true"><TrendMarker x={6} y={6} color={item.color} marker={item.marker}/></svg>{item.label}</span>)}</div>
     </div>
     <div className="request-trend-chart">
       <div className="traffic-chart-scroll" ref={scroll} role="region" aria-label={`${label}趋势，左右方向键查看时间点，Home 和 End 跳转首尾`} aria-describedby={visible ? tooltipID : undefined} tabIndex={points.length ? 0 : undefined}
@@ -84,8 +90,8 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
               const path = requestTrendPath(segment);
               return <g key={i}>
                 <path d={`${path} L${segment.at(-1)!.x},${bottom} L${segment[0].x},${bottom} Z`} fill={`url(#${gradientID}-${item.key})`} />
-                <path className="request-trend-line" d={path} style={{ stroke: item.color }} strokeDasharray={item.dashed ? "5 4" : undefined} />
-                {segment.length === 1 && <circle className="request-trend-point" cx={segment[0].x} cy={segment[0].y} r={4} style={{ stroke: item.color }} />}
+                <path className="request-trend-line" d={path} style={{ stroke: item.color }} />
+                <TrendMarker {...segment.at(-1)!} color={item.color} marker={item.marker}/>
               </g>;
             })}
           </g>)}
@@ -96,7 +102,7 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
             <line className="request-trend-cursor" x1={x(activeIndex)} x2={x(activeIndex)} y1={top} y2={bottom} />
             {series.map(item => {
               const value = requestTrendValue(active, item.key);
-              return value === null ? null : <circle key={item.key} className="request-trend-point" cx={x(activeIndex)} cy={y(value)} r={4} style={{ stroke: item.color }} />;
+              return value === null ? null : <TrendMarker key={item.key} x={x(activeIndex)} y={y(value)} color={item.color} marker={item.marker}/>;
             })}
           </>}
         </svg>
