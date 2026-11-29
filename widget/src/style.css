@@ -173,6 +173,7 @@ h1, h2, h3, p { margin: 0; }
 .rank-value small { color: var(--muted); font-size: calc(11px * var(--text-scale, 1)); font-weight: 400; }
 .empty { padding: 16px 0 0; color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; }
 .bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; margin: 0 8px 8px; padding: 8px; border: 1px solid var(--chrome-edge); border-radius: 12px; flex-shrink: 0; }
+.bottom > [role="status"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .hint, .error { min-width: 0; font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; }
 .hint { color: var(--muted); }
 .error, .settings .error { color: var(--danger); }
@@ -192,21 +193,38 @@ h1, h2, h3, p { margin: 0; }
 .primary { border: 1px solid var(--accent); background: var(--accent); color: var(--on-primary); }
 .secondary { border: 1px solid var(--control-border); background: var(--surface); color: var(--text); }
 .secondary:hover { background: var(--soft); }
-.widget-preferences { display: grid; gap: 16px; margin-top: 16px; font-size: calc(13px * var(--text-scale, 1)); }
+.widget-preferences { display: grid; gap: 24px; margin-top: 16px; font-size: calc(13px * var(--text-scale, 1)); }
 .widget-preferences .section-title h2 { font-size: calc(16px * var(--text-scale, 1)); }
-.widget-preferences fieldset { display: grid; gap: 16px; min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
-.widget-preferences legend { padding: 0 8px; color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); }
-.widget-preferences label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-.widget-preferences label:has(input) { flex-wrap: nowrap; justify-content: flex-start; }
-.widget-preferences select { min-width: 0; max-width: 65%; min-height: 32px; padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--surface); font: inherit; }
-.widget-preferences p { color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; }
+.preference-section { min-width: 0; }
+.preference-section > h3 { margin: 0 8px 8px; color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); font-weight: 500; }
+.preference-group, .display-settings { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.preference-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; margin: 0 16px; padding: 8px 0; }
+.preference-row + .preference-row { border-top: 1px solid var(--border); }
+.preference-row > span, .preference-row > div { min-width: 0; overflow-wrap: anywhere; }
+.preference-row > button, .preference-row > input { flex-shrink: 0; }
+.preference-row small { display: block; margin-top: 8px; color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); font-variant-numeric: tabular-nums; }
+.preference-version { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.preference-version small { margin: 0; }
+.widget-preferences select { width: calc(120px * var(--text-scale, 1)); max-width: 55%; min-width: 0; flex-shrink: 0; min-height: 32px; padding: 8px; border: 1px solid var(--control-border); border-radius: 8px; color: var(--text); background: var(--surface); font: inherit; }
+.widget-preferences p { color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; overflow-wrap: anywhere; }
+.preference-note { margin: 8px 8px 0; }
 .widget-preferences p.error { color: var(--danger); }
+.update-status:not(:empty), .update-actions, .preference-section > .error { margin: 8px 8px 0; }
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.display-settings { color: var(--muted); font-size: calc(13px * var(--text-scale, 1)); }
-.display-settings summary { width: fit-content; cursor: pointer; padding: 8px 0; }
-.display-settings-fields { display: grid; gap: 16px; margin-top: 8px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
-.display-settings-fields select { margin-left: auto; }
-.display-settings-fields fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px; border-radius: 8px; }
+.preferences-footer { display: flex; justify-content: flex-start; }
+.display-settings { color: var(--text); font-size: calc(13px * var(--text-scale, 1)); }
+.display-settings > summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px; padding: 8px 16px; cursor: pointer; list-style: none; }
+.display-settings > summary::-webkit-details-marker { display: none; }
+.display-settings > summary::after { content: ""; width: 6px; height: 6px; margin-right: 2px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); rotate: -45deg; flex-shrink: 0; transition: rotate 180ms var(--spring); }
+.display-settings[open] > summary::after { rotate: 45deg; }
+.display-settings[open] > summary { border-bottom: 1px solid var(--border); }
+.display-settings > summary:focus-visible { outline-offset: -3px; border-radius: 12px; }
+.display-settings-fields { padding: 0 0 8px; }
+.display-settings-fields > .preference-note { margin: 8px 16px; }
+.rotation-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; min-width: 0; margin: 8px 16px; padding: 8px 0 0; border: 0; }
+.rotation-metrics legend { padding: 0; color: var(--muted); font-size: calc(12px * var(--text-scale, 1)); }
+.rotation-metrics label { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.rotation-metrics input { margin-top: 2px; }
 .widget-badge { border-radius: 12px; overflow: hidden; background: var(--surface); user-select: none; }
 .badge-button { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; width: 100%; height: 100%; padding: 8px; border: 0; border-radius: inherit; color: var(--text); background: var(--surface); touch-action: none; }
 .badge-button:focus-visible { outline-offset: -3px; }

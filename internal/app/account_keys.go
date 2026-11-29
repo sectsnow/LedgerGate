@@ -240,7 +240,7 @@ func (a *App) importAccountChannels(c *gin.Context) {
 		KeyIDs    []int64  `json:"key_ids"`
 		Protocols []string `json:"protocols"`
 	}
-	if c.ShouldBindJSON(&input) != nil || len(input.KeyIDs) == 0 || len(input.KeyIDs) > 100 || len(input.Protocols) == 0 || len(input.Protocols) > 3 {
+	if c.ShouldBindJSON(&input) != nil || len(input.KeyIDs) == 0 || len(input.KeyIDs) > 100 || len(input.Protocols) == 0 || len(input.Protocols) > 4 {
 		fail(c, 400, "请选择 1–100 把密钥和至少一种上游协议")
 		return
 	}

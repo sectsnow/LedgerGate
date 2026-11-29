@@ -36,10 +36,11 @@ body {
   min-width: 320px;
   background:
     radial-gradient(ellipse at 5% 0, var(--surface), transparent 60%),
-    radial-gradient(ellipse at 95% 100%, color-mix(in srgb, var(--text) 28%, var(--bg)), transparent 65%),
-    color-mix(in srgb, var(--text) 12%, var(--bg));
+    radial-gradient(ellipse at 95% 100%, color-mix(in srgb, var(--text) 16%, var(--bg)), transparent 65%),
+    color-mix(in srgb, var(--text) 8%, var(--bg));
   background-attachment: fixed;
 }
+body:has(.shell) { overflow: hidden; }
 button,
 input,
 select,
@@ -203,15 +204,17 @@ code {
 .shell {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   position: relative;
   width: calc(100% - 48px);
-  max-width: 1600px;
-  min-height: calc(100dvh - 48px);
+  max-width: 1920px;
+  height: calc(100dvh - 48px);
+  min-height: 0;
   margin: 24px auto;
   border: 1px solid var(--chrome-edge);
   border-radius: 24px;
-  overflow: clip;
-  box-shadow: 0 24px 80px color-mix(in srgb, var(--text) 12%, transparent);
+  overflow: hidden;
+  box-shadow: 0 16px 64px color-mix(in srgb, var(--text) 8%, transparent);
 }
 .sidebar {
   --sidebar-text: var(--text);
@@ -223,11 +226,10 @@ code {
   color: var(--sidebar-text);
   display: flex;
   flex-direction: column;
-  position: sticky;
-  align-self: start;
-  top: 32px;
+  position: relative;
+  align-self: stretch;
   left: auto;
-  height: calc(100dvh - 64px);
+  min-height: 0;
   margin: 8px;
   padding: 24px 8px 16px;
   border: 1px solid var(--chrome-edge);
@@ -340,10 +342,10 @@ nav a em {
   margin: 0;
   width: auto;
   min-width: 0;
+  min-height: 0;
 }
 .topbar {
-  position: sticky;
-  top: 32px;
+  position: relative;
   z-index: 20;
   min-height: 56px;
   margin: 8px 8px 8px 0;
@@ -367,10 +369,15 @@ nav a em {
   width: 100%;
   max-width: none;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
   background: var(--bg);
   padding: 24px 32px;
   margin: 0 auto;
 }
+.page-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .page-header {
   display: flex;
   align-items: center;
@@ -758,7 +765,8 @@ h1 {
   font-weight: 600;
   letter-spacing: -0.6px;
   margin: 8px 0;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
@@ -1215,6 +1223,7 @@ h1 {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
+  justify-content: flex-start;
   width: 34px;
   height: 20px;
   padding: 2px;
@@ -2476,7 +2485,7 @@ dialog {
   .shell {
     grid-template-columns: 64px minmax(0, 1fr);
     width: 100%;
-    min-height: 100dvh;
+    height: 100dvh;
     margin: 0;
     border: 0;
     border-radius: 0;
@@ -2486,13 +2495,10 @@ dialog {
     display: inline-flex;
   }
   .sidebar {
-    top: 8px;
-    height: calc(100dvh - 16px);
     padding: 24px 0;
     border-radius: 12px;
   }
   .topbar {
-    top: 8px;
     padding: 8px 16px;
     border-radius: 12px;
   }
@@ -2541,7 +2547,7 @@ dialog {
   .header-actions {
     flex-wrap: wrap;
   }
-  .finance-stats {
+  .stats-grid:not(.dashboard-stats) {
     grid-template-columns: minmax(0, 1fr);
   }
   .page-content {

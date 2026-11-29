@@ -5,6 +5,10 @@ func usageCount(value any) int64 {
 }
 
 func (result *completion) applyUsage(body object, protocol string) {
+	if protocol == "gemini" {
+		result.applyGeminiUsage(body)
+		return
+	}
 	usage, exists := body["usage"].(map[string]any)
 	if !exists {
 		return

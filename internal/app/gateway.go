@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -119,7 +120,9 @@ func (a *App) releaseProbe(id uint) {
 }
 
 func setUpstreamAuth(req *http.Request, protocol, key string) {
-	if protocol == "anthropic" {
+	if protocol == "gemini" {
+		req.Header.Set("x-goog-api-key", key)
+	} else if protocol == "anthropic" {
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
 	} else {
@@ -129,6 +132,7 @@ func setUpstreamAuth(req *http.Request, protocol, key string) {
 }
 
 func (a *App) listModels(c *gin.Context) {
+	gemini := strings.HasPrefix(c.Request.URL.Path, "/v1beta/")
 	groups := []Group{}
 	if a.DB.Preload("Routes").Order("name").Find(&groups).Error != nil {
 		fail(c, 500, "读取模型失败")
@@ -142,10 +146,22 @@ func (a *App) listModels(c *gin.Context) {
 		if len(allowedModels) > 0 && !slices.Contains(allowedModels, group.Name) {
 			continue
 		}
-		if len(groupCandidates(group, channels)) == 0 {
+		candidates := groupCandidates(group, channels)
+		if gemini {
+			candidates, _ = compatibleCandidates(candidates, object{}, "gemini")
+		}
+		if len(candidates) == 0 {
 			continue
 		}
-		models = append(models, object{"id": group.Name, "object": "model", "created": 0, "owned_by": "ledgergate"})
+		if gemini {
+			models = append(models, object{"name": "models/" + group.Name, "displayName": group.Name, "supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"}})
+		} else {
+			models = append(models, object{"id": group.Name, "object": "model", "created": 0, "owned_by": "ledgergate"})
+		}
+	}
+	if gemini {
+		c.JSON(200, object{"models": models})
+		return
 	}
 	c.JSON(200, object{"object": "list", "data": models})
 }
@@ -194,6 +210,15 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		return
 	}
 	body, ok := value.(map[string]any)
+	if ok && protocol == "gemini" {
+		model, stream, pathErr := geminiRequestModel(c.Param("model"))
+		if pathErr != nil {
+			log.Status, log.Error = 400, pathErr.Error()
+			fail(c, log.Status, log.Error)
+			return
+		}
+		body["model"], body["stream"] = model, stream
+	}
 	if !ok || str(body["model"]) == "" {
 		log.Status, log.Error = 400, "请指定 model"
 		fail(c, log.Status, log.Error)
@@ -382,6 +407,12 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			outbound[key] = value
 		}
 		outbound["model"] = item.Route.Model
+		path := requestPath(upstreamProtocol)
+		if upstreamProtocol == "gemini" {
+			path = geminiPath(item.Route.Model, log.Stream)
+			delete(outbound, "model")
+			delete(outbound, "stream")
+		}
 		if log.Stream && upstreamProtocol == "openai" {
 			options := object{}
 			for key, value := range obj(outbound["stream_options"]) {
@@ -413,7 +444,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		ctx, cancelCause := context.WithCancelCause(attemptCtx)
 		guard := newUpstreamGuard(cancelCause, firstOutputTimeout, time.Duration(options.StreamIdleSeconds)*time.Second)
 		guard.stream = log.Stream
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(item.Channel.BaseURL, requestPath(upstreamProtocol)), bytes.NewBufferString(jsonString(outbound)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(item.Channel.BaseURL, path), bytes.NewBufferString(jsonString(outbound)))
 		if err != nil {
 			guard.Close()
 			cancel()
@@ -555,7 +586,11 @@ func (a *App) forward(c *gin.Context, protocol string) {
 				if localError || requestCtx.Err() != nil {
 					errorType = "ledgergate_error"
 				}
-				_ = writeFrame(c.Writer, "error", jsonString(object{"type": "error", "error": object{"type": errorType, "message": log.Error}}))
+				body := object{"type": errorType, "message": log.Error}
+				if protocol == "gemini" {
+					body["code"] = log.Status
+				}
+				_ = writeFrame(c.Writer, "error", jsonString(object{"type": "error", "error": body}))
 				c.Writer.Flush()
 			}
 			return
@@ -597,7 +632,9 @@ func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model 
 		}
 		result.applyUsage(body, from)
 		result.captureEnd(body, from)
-		body["model"] = model
+		if to != "gemini" {
+			body["model"] = model
+		}
 		copyNativeResponseHeaders(c.Writer.Header(), resp.Header)
 		c.Status(200)
 		return result, (render.JSON{Data: body}).Render(c.Writer)
@@ -632,6 +669,10 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 				return result, responseProcessingError("单行 SSE 数据超过 4 MiB")
 			}
 			if errors.Is(err, io.EOF) {
+				// Gemini 以正常 EOF 收尾，结束原因之后仍可能有最终用量帧。
+				if from == "gemini" && result.geminiComplete() {
+					return result, nil
+				}
 				return result, errors.New("上游流提前结束，缺少终止事件")
 			}
 			return result, errors.New("上游流读取失败")

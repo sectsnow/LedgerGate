@@ -109,6 +109,7 @@ export const protocolNames: Record<string, string> = {
   openai: "OpenAI Chat",
   responses: "Responses",
   anthropic: "Anthropic",
+  gemini: "Gemini 原生",
 };
 export type UpstreamKey = {
   id: number;

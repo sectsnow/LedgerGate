@@ -71,8 +71,11 @@ func usageDay(now time.Time) time.Time {
 
 func endpoint(base, path string) string {
 	base = strings.TrimRight(base, "/")
-	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
-		path = strings.TrimPrefix(path, "/v1")
+	for _, version := range []string{"/v1", "/v1beta"} {
+		if strings.HasSuffix(base, version) && strings.HasPrefix(path, version+"/") {
+			path = strings.TrimPrefix(path, version)
+			break
+		}
 	}
 	return base + path
 }
@@ -676,6 +679,9 @@ func (a *App) syncChannelModels(parent context.Context, channel Channel) ([]stri
 }
 
 func (a *App) fetchModels(ctx context.Context, channel Channel, protocol, key string) ([]string, error) {
+	if protocol == "gemini" {
+		return a.fetchGeminiModels(ctx, channel, key)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(channel.BaseURL, "/v1/models"), nil)
 	if err != nil {
 		return nil, errors.New("模型列表地址无效")

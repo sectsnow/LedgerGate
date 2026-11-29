@@ -15,6 +15,8 @@ func copyNativeRequestHeaders(outbound, incoming *http.Request, from, to string)
 	names := []string{"OpenAI-Beta"}
 	if to == "anthropic" {
 		names = []string{"Anthropic-Version", "Anthropic-Beta"}
+	} else if to == "gemini" {
+		names = []string{"X-Goog-Api-Client"}
 	}
 	for _, name := range names {
 		if values := incoming.Header.Values(name); len(values) > 0 {

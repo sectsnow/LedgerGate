@@ -289,7 +289,8 @@ func RestoreReader(source io.Reader, password, destination string) (err error) {
 	if keyErr != nil || len(decoded) != 32 || passwordLength < 8 || passwordLength > 72 {
 		return errors.New("备份中的密钥文件无效")
 	}
-	u := url.URL{Scheme: "file", Path: filepath.Join(destination, "ledgergate.db"), RawQuery: "mode=ro"}
+	// 相对路径须使用 file:路径，避免被 file:// 误当作主机名。
+	u := url.URL{Scheme: "file", OmitHost: true, Path: filepath.ToSlash(filepath.Join(destination, "ledgergate.db")), RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err

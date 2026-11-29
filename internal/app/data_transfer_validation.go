@@ -85,7 +85,7 @@ func (doc transferDocument) validate() error {
 		if !addID(channelIDs, row.ID) || !transferName(row.Name, 100) || err != nil || base != row.BaseURL || row.TimeoutSeconds < 1 || row.TimeoutSeconds > 600 || row.CooldownSeconds < 1 || row.CooldownSeconds > 3600 || row.AccountID != nil && !accountIDs[*row.AccountID] || row.UpstreamKeyID != nil && (*row.UpstreamKeyID <= 0 || row.AccountID == nil) {
 			return errors.New("渠道配置或关联账户无效")
 		}
-		if len(row.Protocols) < 1 || len(row.Protocols) > 3 || row.Protocol != row.Protocols[0] {
+		if len(row.Protocols) < 1 || len(row.Protocols) > 4 || row.Protocol != row.Protocols[0] {
 			return errors.New("渠道协议配置无效")
 		}
 		protocols := map[string]bool{}

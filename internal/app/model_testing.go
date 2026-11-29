@@ -214,12 +214,16 @@ func (a *App) testChannelModel(c *gin.Context) {
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); a.modelTests--; a.mu.Unlock() }()
 
+	path := requestPath(input.Protocol)
 	body := object{"model": input.Model, "messages": []any{object{"role": "user", "content": input.Prompt}}, "stream": input.Stream, "max_tokens": input.MaxTokens}
 	if input.Protocol == "openai" && input.LimitField == "max_completion_tokens" {
 		delete(body, "max_tokens")
 		body["max_completion_tokens"] = input.MaxTokens
 	}
-	if input.Protocol != "openai" {
+	if input.Protocol == "gemini" {
+		path = geminiPath(input.Model, input.Stream)
+		body = object{"contents": []any{object{"role": "user", "parts": []any{object{"text": input.Prompt}}}}, "generationConfig": object{"maxOutputTokens": input.MaxTokens}}
+	} else if input.Protocol != "openai" {
 		body, err = convertRequest(body, "openai", input.Protocol)
 		if err != nil {
 			fail(c, 400, err.Error())
@@ -304,7 +308,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 		}
 		c.JSON(200, result)
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(channel.BaseURL, requestPath(input.Protocol)), bytes.NewBufferString(jsonString(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(channel.BaseURL, path), bytes.NewBufferString(jsonString(body)))
 	if err != nil {
 		result.Error = "上游请求地址无效"
 		return
@@ -342,6 +346,10 @@ func (a *App) testChannelModel(c *gin.Context) {
 			event, readErr := readEvent(scanner)
 			received := time.Now()
 			if readErr != nil {
+				if errors.Is(readErr, io.EOF) && input.Protocol == "gemini" && usage.geminiComplete() {
+					responseComplete = true
+					break
+				}
 				result.Error = "上游流未正常结束、读取失败或响应过大"
 				return
 			}
@@ -394,6 +402,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 		}
 		responseComplete = true
 		usage.applyUsage(response, input.Protocol)
+		usage.captureEnd(response, input.Protocol)
 		result.Text = modelTestText(response, input.Protocol, false)
 		if strings.TrimSpace(result.Text) == "" {
 			result.Error = "上游未返回文本；请检查模型类型或提高输出上限后重试"
@@ -449,7 +458,11 @@ func modelTestText(body object, protocol string, stream bool) string {
 			}
 		}
 	}
-	if protocol == "openai" {
+	if protocol == "gemini" {
+		for _, raw := range array(body["candidates"]) {
+			content(obj(obj(raw)["content"])["parts"])
+		}
+	} else if protocol == "openai" {
 		for _, raw := range array(body["choices"]) {
 			field := "message"
 			if stream {

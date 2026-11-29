@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties } from "react";
 import { api, type Group, type Route } from "./api";
+import { workspaceScrollElement } from "./workspaceScroll";
 
 type RowBox = { id: number; top: number; bottom: number; height: number };
 type Drag = {
@@ -16,6 +17,7 @@ type PointerDrag = Drag & {
   startX: number;
   startY: number;
   startScrollY: number;
+  scrollport: HTMLElement;
   viewport: HTMLElement;
   element: HTMLTableRowElement;
   x: number;
@@ -66,6 +68,7 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
 
   function targetAt(session: PointerDrag, x: number, y: number) {
     const viewport = session.viewport.getBoundingClientRect();
+    const scrollY = session.scrollport.scrollTop;
     const rows = session.rows;
     if (x < viewport.left || x > viewport.right || y < viewport.top || y > viewport.bottom || y + scrollY < rows[0].top || y + scrollY > rows[rows.length - 1].bottom) return null;
     let index = rows.findIndex((row) => row.id === session.sourceID);
@@ -89,6 +92,7 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
 
   function updateDrag(session: PointerDrag) {
     const source = session.rows.find((row) => row.id === session.sourceID)!;
+    const scrollY = session.scrollport.scrollTop;
     session.offsetY = Math.max(
       session.rows[0].top - source.top,
       Math.min(session.rows[session.rows.length - 1].bottom - source.bottom,
@@ -105,9 +109,11 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
       cancel();
       return;
     }
-    const distance = session.y < 80 ? session.y - 80 : session.y > innerHeight - 80 ? session.y - innerHeight + 80 : 0;
+    const bounds = session.scrollport.getBoundingClientRect();
+    const edge = Math.min(80, bounds.height / 4);
+    const distance = session.y < bounds.top + edge ? session.y - bounds.top - edge : session.y > bounds.bottom - edge ? session.y - bounds.bottom + edge : 0;
     if (distance) {
-      window.scrollBy(0, Math.max(-18, Math.min(18, distance / 4)));
+      session.scrollport.scrollBy(0, Math.max(-18, Math.min(18, distance / 4)));
     }
     updateDrag(session);
     scrollFrame.current = requestAnimationFrame(scrollWhileDragging);
@@ -124,6 +130,9 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
         const row = event.currentTarget.closest<HTMLTableRowElement>("tr");
         const viewport = row?.closest<HTMLElement>(".table-scroll");
         if (!row?.parentElement || !viewport) return;
+        const scrollport = workspaceScrollElement();
+        if (!scrollport) return;
+        const scrollY = scrollport.scrollTop;
         const rows = Array.from(row.parentElement.querySelectorAll<HTMLTableRowElement>("tr[data-route-id]")).map((element) => {
           const box = element.getBoundingClientRect();
           return { id: Number(element.dataset.routeId), top: box.top + scrollY, bottom: box.bottom + scrollY, height: box.height };
@@ -136,7 +145,7 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
           groupID: group.id, sourceID: route.id, targetID: route.id, group,
           pointerID: event.pointerId, startX: event.clientX, startY: event.clientY, moved: false,
           x: event.clientX, y: event.clientY,
-          startScrollY: scrollY, viewport, element: row, rows, offsetY: 0,
+          startScrollY: scrollY, scrollport, viewport, element: row, rows, offsetY: 0,
         };
       },
       onPointerMove(event) {

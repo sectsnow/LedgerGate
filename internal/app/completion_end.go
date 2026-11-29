@@ -39,6 +39,8 @@ func (result *completion) captureResponsesEnd(body object, incomplete bool) {
 
 func (result *completion) captureEnd(body object, protocol string) {
 	switch protocol {
+	case "gemini":
+		result.captureGeminiEnd(body)
 	case "openai":
 		for _, raw := range array(body["choices"]) {
 			reason := str(obj(raw)["finish_reason"])

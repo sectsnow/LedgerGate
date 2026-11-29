@@ -253,10 +253,13 @@ func (a *App) Router() http.Handler {
 	gateway.POST("/chat/completions", func(c *gin.Context) { a.forward(c, "openai") })
 	gateway.POST("/responses", func(c *gin.Context) { a.forward(c, "responses") })
 	gateway.POST("/messages", func(c *gin.Context) { a.forward(c, "anthropic") })
+	gemini := r.Group("/v1beta", a.gatewayAuth)
+	gemini.GET("/models", a.listModels)
+	gemini.POST("/models/*model", func(c *gin.Context) { a.forward(c, "gemini") })
 	assets, _ := fs.Sub(web.Assets, "static/app")
 	files := http.FileServer(http.FS(assets))
 	r.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") || strings.HasPrefix(c.Request.URL.Path, "/v1/") || c.Request.Method != http.MethodGet {
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") || strings.HasPrefix(c.Request.URL.Path, "/v1/") || strings.HasPrefix(c.Request.URL.Path, "/v1beta/") || c.Request.Method != http.MethodGet {
 			fail(c, 404, "接口不存在")
 			return
 		}
@@ -594,7 +597,7 @@ func (a *App) saveChannel(c *gin.Context) {
 	if input.Protocols == nil {
 		input.Protocols = []string{input.Protocol}
 	}
-	if len(input.Protocols) == 0 || len(input.Protocols) > 3 {
+	if len(input.Protocols) == 0 || len(input.Protocols) > 4 {
 		fail(c, 400, "请至少选择一种有效的上游协议")
 		return
 	}

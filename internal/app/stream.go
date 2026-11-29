@@ -33,6 +33,19 @@ func streamEventStartsOutput(event sseEvent, protocol string) bool {
 		return false
 	}
 	body := obj(value)
+	if protocol == "gemini" {
+		if reason := str(obj(body["promptFeedback"])["blockReason"]); reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
+			return true
+		}
+		for _, raw := range array(body["candidates"]) {
+			candidate := obj(raw)
+			reason := str(candidate["finishReason"])
+			if len(array(obj(candidate["content"])["parts"])) > 0 || reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
+				return true
+			}
+		}
+		return false
+	}
 	if protocol == "openai" {
 		choices, ok := body["choices"].([]any)
 		if !ok || len(array(body["citations"])) > 0 {
@@ -150,6 +163,14 @@ func inspectEvent(event sseEvent, protocol string, result *completion, convert b
 	kind := event.kind(body)
 	if event.Event == "error" || body["error"] != nil || kind == "error" || kind == "response.failed" || kind == "response.cancelled" {
 		return nil, false, errors.New("上游在流中报告错误")
+	}
+	if protocol == "gemini" {
+		if id := str(body["responseId"]); id != "" {
+			result.ID = id
+		}
+		result.applyUsage(body, protocol)
+		result.captureGeminiEnd(body)
+		return nil, false, nil
 	}
 	if id := str(body["id"]); id != "" {
 		result.ID = id

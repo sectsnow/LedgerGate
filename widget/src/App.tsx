@@ -330,7 +330,7 @@ export default function App() {
         </>}
         </div>
       </section>
-      <footer className="bottom"><span className={error || display.error || snapshotStale ? "error" : "hint"} role="status"><i className={`status-dot${error || display.error || snapshotStale ? " failed" : lastSuccess ? "" : " pending"}`} />{error ? `${lastSuccess ? `数据截至 ${time(lastSuccess)} · ` : ""}${error}` : display.error || (lastSuccess ? `${snapshotStale ? "旧快照 · " : ""}获取于 ${time(lastSuccess)}` : "等待连接")}</span><button type="button" className="open" onClick={() => openDashboard(dashboardPages[view])}>打开控制台 <ArrowUpRight size={14} /></button></footer>
+      <footer className="bottom"><span className={error || display.error || snapshotStale ? "error" : "hint"} role="status" title={error || display.error || undefined}><i className={`status-dot${error || display.error || snapshotStale ? " failed" : lastSuccess ? "" : " pending"}`} />{error ? `${lastSuccess ? `数据截至 ${time(lastSuccess)} · ` : ""}${error}` : display.error || (lastSuccess ? `${snapshotStale ? "旧快照 · " : ""}获取于 ${time(lastSuccess)}` : "等待连接")}</span><button type="button" className="open" onClick={() => openDashboard(dashboardPages[view])}>打开控制台 <ArrowUpRight size={14} /></button></footer>
     </>}
   </main>;
 }

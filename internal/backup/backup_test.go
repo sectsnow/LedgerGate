@@ -127,21 +127,31 @@ func TestLegacyBackupAndStreamingRestoreProtectDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, raw := range map[string][]byte{"legacy": legacyArchiveForTest(t, files), "streaming": current} {
-		t.Run(name, func(t *testing.T) {
-			destination := filepath.Join(dir, name)
-			if err := RestoreReader(bytes.NewReader(raw), testPassword, destination); err != nil {
+	legacy := legacyArchiveForTest(t, files)
+	t.Chdir(dir)
+	for _, test := range []struct {
+		name, destination string
+		raw               []byte
+	}{
+		{"legacy absolute", filepath.Join(dir, "legacy"), legacy},
+		{"streaming absolute", filepath.Join(dir, "streaming"), current},
+		{"legacy relative", "legacy-relative #?% 备份", legacy},
+		{"streaming relative", "streaming-relative #?% 备份", current},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			destination := test.destination
+			if err := RestoreReader(bytes.NewReader(test.raw), testPassword, destination); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(filepath.Join(destination, "ledgergate.db"))
 			if err != nil || !bytes.Equal(got, data) {
 				t.Fatal("database changed", err)
 			}
-			if err := Restore(raw, testPassword, destination); err == nil {
+			if err := Restore(test.raw, testPassword, destination); err == nil {
 				t.Fatal("existing directory overwritten")
 			}
-			bad := filepath.Join(dir, name+"-bad")
-			if err := Restore(raw[:len(raw)-5], testPassword, bad); err == nil {
+			bad := destination + "-bad"
+			if err := Restore(test.raw[:len(test.raw)-5], testPassword, bad); err == nil {
 				t.Fatal("truncated archive accepted")
 			}
 			if _, err := os.Stat(bad); !os.IsNotExist(err) {

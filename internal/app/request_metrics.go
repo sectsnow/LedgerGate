@@ -74,6 +74,13 @@ func reasoningEffort(body object) string {
 		value = str(obj(body["output_config"])["effort"])
 	}
 	if value == "" {
+		thinking := obj(obj(body["generationConfig"])["thinkingConfig"])
+		value = str(thinking["thinkingLevel"])
+		if budget, ok := number(thinking["thinkingBudget"]); ok && budget >= -1 && budget <= 1_000_000_000 && math.Trunc(budget) == budget {
+			value += " · " + strconv.FormatInt(int64(budget), 10) + " Token"
+		}
+	}
+	if value == "" {
 		thinking := obj(body["thinking"])
 		value = str(thinking["type"])
 		if budget, ok := number(thinking["budget_tokens"]); ok && budget >= 0 && budget <= 1_000_000_000 && math.Trunc(budget) == budget {
@@ -140,6 +147,9 @@ func streamEventHasOutput(event sseEvent, protocol string) bool {
 	}
 	body := obj(value)
 	kind := event.kind(body)
+	if protocol == "gemini" {
+		return geminiHasContent(body)
+	}
 	if protocol == "openai" {
 		for _, item := range array(body["choices"]) {
 			delta := obj(obj(item)["delta"])
@@ -281,6 +291,9 @@ func (result completion) recordLogUsage(log *RequestLog) {
 
 func (a *App) recordRequestCost(log *RequestLog, result completion, group Group, route Route, channel Channel, rate requestRate) {
 	log.CostSource, log.CostDetail = "", nil
+	if log.UpstreamProtocol == "gemini" && result.UsageSeen && (!result.InputSeen || !result.OutputSeen) && result.UsageWarning == "" {
+		result.UsageWarning = "上游未返回完整的输入和输出 Token 用量"
+	}
 	result.recordLogUsage(log)
 	price, warning := a.requestPricing(group, route, channel)
 	log.CostMicros, log.CostStatus, log.CostWarning = pricedCost(result, price)

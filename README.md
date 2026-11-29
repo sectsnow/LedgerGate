@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/images/ledgergate-banner.svg" alt="LedgerGate — 自托管 LLM 网关与上游账户管理台" width="1440">
   <p>集中查看上游余额与消费，把多个渠道接到同一个 API，跟踪每次请求的用量和费用。</p>
-  <p><strong>单个 Go 程序</strong> · SQLite · Docker · OpenAI Chat / Responses / Anthropic Messages</p>
+  <p><strong>单个 Go 程序</strong> · SQLite · Docker · OpenAI Chat / Responses / Anthropic Messages / Gemini 原生</p>
   <p>
     <a href="#快速开始"><strong>快速部署</strong></a> ·
     <a href="#核心功能">核心功能</a> ·
@@ -35,7 +35,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>03 · 多协议接入</h3>
-      <p>支持 OpenAI Chat、Responses、Anthropic Messages，同协议转发与跨协议转换，保留 SSE 流式输出。</p>
+      <p>支持 OpenAI Chat、Responses、Anthropic Messages 与 Gemini 原生接入，保留 SSE 流式输出。前三种协议可相互转换；Gemini 使用原生协议转发。</p>
     </td>
     <td width="50%" valign="top">
       <h3>04 · 请求与费用</h3>
@@ -57,7 +57,7 @@
 ```yaml
 services:
   ledgergate:
-    image: ghcr.io/sectsnow/ledgergate:0.1.18
+    image: ghcr.io/sectsnow/ledgergate:0.1.19
     restart: unless-stopped
     ports:
       - "8081:8080"
@@ -113,6 +113,8 @@ make build
 3. **填写客户端配置**：在“网关密钥”创建 Key，填入客户端，并将 API Base URL 设为 `http://服务器IP:8081/v1`。
 
 可用接口：`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`。地址中的端口应与实际部署一致。
+
+Gemini 原生接入提供 `GET /v1beta/models`、`POST /v1beta/models/{模型名}:generateContent` 和 `POST /v1beta/models/{模型名}:streamGenerateContent?alt=sse`。选择支持 Gemini 原生协议的渠道，并使用网关 Key 调用；配置方法见[使用指南](docs/usage.md#gemini-原生接入)。
 
 <details>
   <summary>查看 API 调用示例</summary>

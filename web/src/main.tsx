@@ -93,6 +93,7 @@ import WorkspaceTabs from "./WorkspaceTabs";
 import useWorkspaceData from "./useWorkspaceData";
 import { financialAmount } from "./WorkspaceStats";
 import { analyticsTabs, settingsTabs, monitorTabs, workspacePage, workspacePollInterval } from "./workspaceNavigation";
+import { workspaceScrollElement } from "./workspaceScroll";
 import AccountCollection from "./AccountCollection";
 import KeyUsagePanel, { KeyBudgetStatus } from "./KeyUsagePanel";
 import { budgetMicros } from "./moneyInput";
@@ -417,6 +418,7 @@ function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [loginNotice, setLoginNotice] = useState("");
   const [page, setPage] = useState(() => workspacePage(location.hash.slice(1)));
+  useLayoutEffect(() => { if (authenticated) workspaceScrollElement()?.scrollTo(0, 0); }, [page, authenticated]);
   const [notice, setNotice] = useState({ text: "" });
   const message = notice.text;
   const setMessage = useCallback((text: string) => setNotice({ text }), []);
@@ -708,7 +710,7 @@ function App() {
             </div>
           </div>
         </header>
-        <div className="page-content">
+        <div className="page-content" role="region" aria-label={`${pageTitle}内容`} tabIndex={0}>
           {message && (
             <div className="notice" role="status">
               <span>{message}</span>

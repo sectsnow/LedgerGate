@@ -279,7 +279,11 @@ func (a *App) close() error {
 }
 
 func fail(c *gin.Context, status int, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"message": message, "type": "ledgergate_error"}})
+	body := gin.H{"message": message, "type": "ledgergate_error"}
+	if strings.HasPrefix(c.Request.URL.Path, "/v1beta/") {
+		body["code"] = status
+	}
+	c.AbortWithStatusJSON(status, gin.H{"error": body})
 }
 
 func (a *App) admin(c *gin.Context) {
@@ -348,6 +352,12 @@ func (a *App) gatewayAuth(c *gin.Context) {
 	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if token == "" {
 		token = c.GetHeader("x-api-key")
+	}
+	if token == "" && strings.HasPrefix(c.Request.URL.Path, "/v1beta/") {
+		token = c.GetHeader("x-goog-api-key")
+		if token == "" {
+			token = c.Query("key")
+		}
 	}
 	var key APIKey
 	if token == "" || a.DB.Where("digest = ? AND enabled = ?", digest(token), true).First(&key).Error != nil {

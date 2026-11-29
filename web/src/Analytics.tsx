@@ -6,11 +6,12 @@ import { Stat, compact, money } from "./WorkspaceStats";
 import RequestTrend from "./RequestTrend";
 import RequestQuality from "./RequestQuality";
 import { ANALYSIS_PERIOD_KEY, analysisSelection, readAnalysisPeriod, type AnalysisPeriod } from "./analysisPeriod";
+import { workspaceScrollElement } from "./workspaceScroll";
 
 export default function Analytics({data,tab,navigate}:{data:Data;tab:string;navigate:(page:string)=>void}) {
   const [period,setPeriod]=useState<AnalysisPeriod>(()=>{try{return readAnalysisPeriod(localStorage.getItem(ANALYSIS_PERIOD_KEY));}catch{return 1;}});
   const restored=useRef(false);
-  const restoreScroll=useCallback(()=>{if(restored.current)return;restored.current=true;let position=0;try{position=Number(sessionStorage.getItem(`ledgergate-analysis-scroll-${tab}`))||0;}catch{/* 禁用存储时从顶部显示。 */}requestAnimationFrame(()=>window.scrollTo(0,Math.max(0,position)));},[tab]);
+  const restoreScroll=useCallback(()=>{if(restored.current)return;restored.current=true;let position=0;try{position=Number(sessionStorage.getItem(`ledgergate-analysis-scroll-${tab}`))||0;}catch{/* 禁用存储时从顶部显示。 */}requestAnimationFrame(()=>workspaceScrollElement()?.scrollTo(0,Math.max(0,position)));},[tab]);
   const selected=analysisSelection(data.overview,period,Date.now());
   const first=data.overview.activity[0]?.date||selected.lastDate;
   const [customOpen,setCustomOpen]=useState(false),[start,setStart]=useState(selected.start),[end,setEnd]=useState(selected.end),[error,setError]=useState("");
@@ -38,7 +39,7 @@ export default function Analytics({data,tab,navigate}:{data:Data;tab:string;navi
     {tab==="usage" && <RequestActivity days={data.overview.activity} retentionDays={data.settings.request_summary_retention_days}/>}
     {tab==="cost" && <><div className="section-heading"><div><h2>上游资产与实际消费</h2><p className="field-hint">余额为当前采集快照，今日消费以采集结果为准；下方上游历史按各自自然日展示，与网关估算分开核对。</p></div></div><AccountFinance data={data}/></>}
     {tab!=="usage" && <RequestQuality view={view} range={selected.range} refreshed={data.overview} onLoaded={restoreScroll} onDetail={selection=>{
-      try{sessionStorage.setItem(`ledgergate-analysis-scroll-${tab}`,String(window.scrollY));}catch{/* 禁用存储时仍可打开详情。 */}
+      try{sessionStorage.setItem(`ledgergate-analysis-scroll-${tab}`,String(workspaceScrollElement()?.scrollTop ?? 0));}catch{/* 禁用存储时仍可打开详情。 */}
       const params=new URLSearchParams(selected.range);params.set("group_by",selection.group);params.set("model",selection.model);params.set("detail",selection.id);params.set("name",selection.name);params.set("include_insights","1");
       navigate(`analytics/${tab}/detail?${params}`);
     }}/>}

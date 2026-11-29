@@ -165,6 +165,32 @@ func TestWebBackupRestoreHistoryCredentialsAndSessions(t *testing.T) {
 	}
 }
 
+func TestWebBackupRestoreWithRelativeDataDirectory(t *testing.T) {
+	raw, _ := restoreArchiveForTest(t)
+	t.Chdir(t.TempDir())
+	a, err := Open(Config{DataDir: "data", AdminPassword: "test-password-12345"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	w := restoreUploadForTest(t, h, cookie, raw, restoreTestPassword, "backup.lgb", "恢复", true)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var account Account
+	if err := a.DB.First(&account).Error; err != nil || account.Name != "archived-account" {
+		t.Fatal("restored account missing", err)
+	}
+	if token, err := a.unseal(account.Token); err != nil || token != "archived-token" {
+		t.Fatal("restored credential cannot be decrypted", err)
+	}
+	if w := call(h, "GET", "/api/session", "", cookie); w.Code != 401 {
+		t.Fatal("pre-restore session remained valid", w.Code)
+	}
+}
+
 func TestWebBackupRestoreRejectsInvalidUploadsWithoutChangingData(t *testing.T) {
 	raw, _ := restoreArchiveForTest(t)
 	a := testApp(t)

@@ -55,7 +55,7 @@ func compatibleCandidates(items []candidate, body object, protocol string) ([]ca
 }
 
 func validProtocol(protocol string) bool {
-	return protocol == "openai" || protocol == "responses" || protocol == "anthropic"
+	return protocol == "openai" || protocol == "responses" || protocol == "anthropic" || protocol == "gemini"
 }
 
 func requestPath(protocol string) string {
@@ -73,6 +73,9 @@ func requestPath(protocol string) string {
 func convertRequest(body object, from, to string) (object, error) {
 	if from == to {
 		return body, nil
+	}
+	if from == "gemini" || to == "gemini" {
+		return nil, errors.New("Gemini 原生协议需要同协议渠道，暂不支持跨协议转换")
 	}
 	allowed := map[string]bool{}
 	for _, field := range []string{"model", "stream", "temperature", "top_p", "tools", "tool_choice", "messages", "max_tokens", "max_completion_tokens", "stop", "parallel_tool_calls", "input", "instructions", "max_output_tokens", "system", "stop_sequences", "stream_options", "metadata", "user", "store", "n"} {
@@ -670,6 +673,9 @@ type toolCall struct {
 }
 type completion struct {
 	usageDetails
+	geminiUsage      object
+	geminiCandidates map[int64]geminiCandidateState
+	geminiBlocked    bool
 	ID               string
 	Text             string
 	Tools            []toolCall
@@ -687,6 +693,12 @@ type completion struct {
 
 func validateCompletion(body object, protocol string) error {
 	switch protocol {
+	case "gemini":
+		var result completion
+		result.captureGeminiEnd(body)
+		if !result.geminiComplete() {
+			return errors.New("上游未返回完整 Gemini candidates 或拦截结果")
+		}
 	case "openai":
 		if len(array(body["choices"])) == 0 {
 			return errors.New("上游响应缺少 choices")

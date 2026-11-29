@@ -291,8 +291,14 @@ func redactLogValue(value any) any {
 		result := object{}
 		for key, value := range typed {
 			switch strings.ToLower(strings.ReplaceAll(key, "-", "_")) {
-			case "authorization", "x_api_key", "api_key", "access_token", "refresh_token", "password", "secret", "client_secret":
+			case "authorization", "x_api_key", "x_goog_api_key", "api_key", "access_token", "refresh_token", "password", "secret", "client_secret":
 				result[key] = "[已隐藏]"
+			case "inlinedata", "inline_data":
+				data := obj(redactLogValue(value))
+				if _, exists := data["data"]; exists {
+					data["data"] = "[已省略 base64 数据]"
+				}
+				result[key] = data
 			default:
 				result[key] = redactLogValue(value)
 			}

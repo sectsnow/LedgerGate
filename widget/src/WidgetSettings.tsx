@@ -40,24 +40,28 @@ export default function WidgetSettings({ version, reading, onReading, prefs, cur
   }
   return <div className="widget-preferences" aria-label="小部件设置">
     <div className="section-title"><h2>小部件设置</h2><button type="button" className="secondary" onClick={onClose}>完成</button></div>
-    <fieldset><legend>阅读方式</legend>
-      <label>内容密度<select value={reading.density} onChange={event => onReading({ ...reading, density: event.target.value as ReadingPrefs["density"] })}><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></label>
-      <label>文字大小<select value={reading.textSize} onChange={event => onReading({ ...reading, textSize: event.target.value as ReadingPrefs["textSize"] })}><option value="standard">标准</option><option value="large">大字</option></select></label>
-      <button type="button" className="secondary" onClick={() => onReading({ ...reading, collapsed: [] })}>展开总览全部分区</button>
-      <p>总览及分析内部的小节可分别折叠并记忆；全部默认展开。金额默认显示两位小数，悬停查看完整精度。</p>
-    </fieldset>
+    <section className="preference-section" aria-labelledby="reading-settings-title">
+      <h3 id="reading-settings-title">阅读方式</h3>
+      <div className="preference-group">
+        <label className="preference-row"><span>内容密度</span><select value={reading.density} onChange={event => onReading({ ...reading, density: event.target.value as ReadingPrefs["density"] })}><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></label>
+        <label className="preference-row"><span>文字大小</span><select value={reading.textSize} onChange={event => onReading({ ...reading, textSize: event.target.value as ReadingPrefs["textSize"] })}><option value="standard">标准</option><option value="large">大字</option></select></label>
+        <div className="preference-row"><span>总览分区</span><button type="button" className="secondary" aria-label="展开总览全部分区" onClick={() => onReading({ ...reading, collapsed: [] })}>全部展开</button></div>
+      </div>
+      <p className="preference-note">分区可分别折叠，自动记住状态。金额保留两位小数，悬停查看完整精度。</p>
+    </section>
     <WidgetDisplaySettings prefs={prefs} currencies={currencies} open={displayOpen} onOpen={setDisplayOpen} onChange={onPrefs} onReset={onReset} />
-    <fieldset><legend>启动与版本</legend>
-      <label><input type="checkbox" checked={autostart === true} disabled={autostart === null || startupBusy} onChange={event => void changeStartup(event.target.checked)} />登录 Windows 后自动启动{startupBusy ? "（保存中）" : ""}</label>
+    <section className="preference-section" aria-labelledby="startup-settings-title">
+      <h3 id="startup-settings-title">启动与更新</h3>
+      <div className="preference-group">
+        <label className="preference-row"><span>登录 Windows 后自动启动{startupBusy ? "（保存中）" : ""}</span><input type="checkbox" checked={autostart === true} disabled={autostart === null || startupBusy} onChange={event => void changeStartup(event.target.checked)} /></label>
+        <div className="preference-row"><div className="preference-version"><span>当前版本</span><small>{version ? `v${version}` : "读取中"}</small></div><button type="button" className="secondary" disabled={checking || !version} onClick={() => void checkUpdate()}>{checking ? "正在检查…" : "检查更新"}</button></div>
+      </div>
       {startupError && <p className="error" role="alert">{startupError}</p>}
-      <p>便携版请保留程序位置；移动后需重新开启启动项。</p>
-      <p>当前小部件版本：{version ? `v${version}` : "读取中"}</p>
-      <button type="button" className="secondary" disabled={checking || !version} onClick={() => void checkUpdate()}>{checking ? "正在检查…" : "检查更新"}</button>
-      <p>手动向 GitHub 查询正式版本，不发送服务器地址或只读凭证；下载后由你决定是否安装。</p>
-      <div role="status">{update && <p>{update.available ? `发现新版本 v${update.version}` : `未发现更新（远端 v${update.version}）`}</p>}</div>
+      <p className="preference-note">移动便携版后需重新开启启动项。仅手动检查正式版本，不自动安装，也不上传连接信息或凭证。</p>
+      <div role="status" className="update-status">{update && <p>{update.available ? `发现新版本 v${update.version}` : `未发现更新（远端 v${update.version}）`}</p>}</div>
       {update?.available && <div className="update-actions"><button type="button" className="secondary" onClick={() => openRelease()}>查看更新说明</button><button type="button" className="secondary" onClick={() => openRelease("installer")}>下载安装包</button><button type="button" className="secondary" onClick={() => openRelease("portable")}>下载便携版</button></div>}
       {updateError && <p className="error" role="alert">{updateError}</p>}
-    </fieldset>
-    <button type="button" className="secondary" onClick={onConnection}>连接设置</button>
+    </section>
+    <div className="preferences-footer"><button type="button" className="secondary" onClick={onConnection}>连接设置</button></div>
   </div>;
 }

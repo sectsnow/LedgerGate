@@ -113,7 +113,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	requestBytes, err := hex.DecodeString(input.RequestID)
-	if err != nil || len(requestBytes) != 16 || len(input.RequestID) != 32 || input.Name == "" || len(input.Name) > 100 || !utf8.ValidString(input.Name) || len(input.GroupID) == 0 || len(input.GroupID) > 300 || len(input.Protocols) == 0 || len(input.Protocols) > 3 || input.TimeoutSeconds < 1 || input.TimeoutSeconds > 600 || input.CooldownSeconds < 1 || input.CooldownSeconds > 3600 {
+	if err != nil || len(requestBytes) != 16 || len(input.RequestID) != 32 || input.Name == "" || len(input.Name) > 100 || !utf8.ValidString(input.Name) || len(input.GroupID) == 0 || len(input.GroupID) > 300 || len(input.Protocols) == 0 || len(input.Protocols) > 4 || input.TimeoutSeconds < 1 || input.TimeoutSeconds > 600 || input.CooldownSeconds < 1 || input.CooldownSeconds > 3600 {
 		fail(c, 400, "请检查渠道名称、上游分组、协议、超时和冷却时间")
 		return
 	}

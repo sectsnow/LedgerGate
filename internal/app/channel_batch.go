@@ -42,7 +42,7 @@ func (a *App) batchChannels(c *gin.Context) {
 	switch input.Action {
 	case "enable", "disable", "sync_models", "delete":
 	case "protocols":
-		if len(input.Protocols) == 0 || len(input.Protocols) > 3 {
+		if len(input.Protocols) == 0 || len(input.Protocols) > 4 {
 			fail(c, 400, "请至少选择一种上游协议")
 			return
 		}
