@@ -14,6 +14,7 @@ import (
 type RequestSummary struct {
 	ID          uint      `gorm:"primaryKey;autoIncrement:false"`
 	RequestID   string    `gorm:"index;size:96"`
+	ClientIP    string    `gorm:"not null;default:'';size:45"`
 	Model       string    `gorm:"index;size:160"`
 	ChannelName string    `gorm:"size:160"`
 	KeyName     string    `gorm:"size:160"`
@@ -96,7 +97,7 @@ func saveRequestSummary(tx *gorm.DB, log RequestLog, payload requestPayload, opt
 	if err != nil {
 		return err
 	}
-	row := RequestSummary{ID: log.ID, RequestID: log.RequestID, Model: log.Model, ChannelName: log.ChannelName, KeyName: log.KeyName, State: log.State, CreatedAt: log.CreatedAt, Data: string(body)}
+	row := RequestSummary{ID: log.ID, RequestID: log.RequestID, ClientIP: log.ClientIP, Model: log.Model, ChannelName: log.ChannelName, KeyName: log.KeyName, State: log.State, CreatedAt: log.CreatedAt, Data: string(body)}
 	if err := tx.Create(&row).Error; err != nil {
 		return err
 	}
@@ -137,7 +138,7 @@ func (a *App) listRequestSummaries(c *gin.Context) {
 		query = query.Where("state = ?", state)
 	}
 	if q != "" {
-		query = query.Where("instr(lower(request_id), lower(?)) > 0 OR instr(lower(model), lower(?)) > 0 OR instr(lower(channel_name), lower(?)) > 0 OR instr(lower(key_name), lower(?)) > 0", q, q, q, q)
+		query = query.Where("instr(lower(request_id), lower(?)) > 0 OR instr(lower(model), lower(?)) > 0 OR instr(lower(channel_name), lower(?)) > 0 OR instr(lower(key_name), lower(?)) > 0 OR instr(lower(client_ip), lower(?)) > 0", q, q, q, q, q)
 	}
 	var total int64
 	if query.Count(&total).Error != nil {

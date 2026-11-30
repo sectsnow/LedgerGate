@@ -75,7 +75,21 @@
   margin-top: 16px;
   overflow-wrap: anywhere;
 }
-.request-log-context > span { display: inline-flex; align-items: center; gap: 8px; }
+.request-log-context { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px 8px; }
+.request-log-context > :last-child { grid-column: 1 / -1; }
+.request-log-context .request-metric { align-items: flex-start; }
+.request-log-context .request-metric-icon { padding-block: 0; margin-top: 1px; color: var(--text-muted); }
+.request-log-context .request-metric strong { display: block; font-weight: 400; }
+.request-context-key { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.request-ip-address code { font-size: inherit; }
+.request-client-location .text-button { padding: 0; font-size: inherit; font-weight: 400; line-height: 1.5; }
+.request-ip-place { color: var(--text-muted); }
+.request-history-panel > .request-history-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding-bottom: 8px; }
+.request-history-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: var(--text-muted); font-size: 12px; }
+.request-ip-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; }
+.request-ip-toolbar > span { white-space: nowrap; }
+.request-ip-toolbar > button { white-space: nowrap; }
+.request-history-panel > .form-error { margin: 0 16px 8px; }
 .request-log-metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -87,8 +101,8 @@
 .request-metric-icon { display: inline-flex; flex-shrink: 0; padding: 8px; border-radius: 7px; color: var(--tone); }
 .request-metric small { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
 .request-metric strong { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
-.request-metric:last-child .request-metric-icon { background: var(--tone-soft); }
-.request-metric:last-child strong { color: var(--tone); font-weight: 650; }
+.request-log-metrics > .request-metric:last-child .request-metric-icon { background: var(--tone-soft); }
+.request-log-metrics > .request-metric:last-child strong { color: var(--tone); font-weight: 650; }
 .request-log-warning { display: flex; align-items: flex-start; gap: 8px; color: var(--warning); font-size: 12px; line-height: 1.7; margin-top: 16px; overflow-wrap: anywhere; }
 .request-log-warning svg { flex-shrink: 0; margin-top: 2px; }
 .request-fee-details { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 8px; }
@@ -126,10 +140,16 @@
   .request-log-compact .request-log-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @container (min-width: 540px) {
-  .request-log-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .request-log-metrics, .request-log-context { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .request-log-context > :last-child { grid-column: auto; }
 }
 @container (min-width: 1040px) {
   .request-log-metrics { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .request-history-panel > .request-history-heading { grid-template-columns: minmax(0, 1fr); }
+  .request-history-actions { align-items: flex-start; }
+  .request-ip-toolbar { justify-content: flex-start; }
 }
 @media (max-width: 580px) {
   .request-log-card { padding: 16px; }

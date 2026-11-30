@@ -15,6 +15,9 @@ type keyInput struct {
 	Enabled             *bool      `json:"enabled"`
 	ExpiresAt           *time.Time `json:"expires_at"`
 	AllowedModels       []string   `json:"allowed_models"`
+	IPMode              *string    `json:"ip_mode"`
+	IPRanges            []string   `json:"ip_ranges"`
+	IPRegions           []string   `json:"ip_regions"`
 	BudgetMicros        *int64     `json:"budget_micros"`
 	DailyBudgetMicros   *int64     `json:"daily_budget_micros"`
 	MonthlyBudgetMicros *int64     `json:"monthly_budget_micros"`
@@ -24,6 +27,9 @@ type keyInput struct {
 
 func (input *keyInput) validate() error {
 	input.Name = strings.TrimSpace(input.Name)
+	if err := input.validateIPRules(); err != nil {
+		return err
+	}
 	for _, budget := range []*int64{input.BudgetMicros, input.DailyBudgetMicros, input.MonthlyBudgetMicros} {
 		if budget != nil && (*budget < 0 || *budget > 9_007_199_254_740_991) {
 			return errors.New("预算须为非负金额且不能超过安全整数范围")
@@ -65,6 +71,9 @@ func (a *App) createAPIKey(c *gin.Context) {
 		enabled = *input.Enabled
 	}
 	key := APIKey{Name: input.Name, Prefix: token[:11], Digest: digest(token), TokenCipher: a.seal(token), CanCopy: true, Enabled: enabled, ExpiresAt: input.ExpiresAt, AllowedModels: input.AllowedModels, BudgetMicros: input.BudgetMicros}
+	if input.IPMode != nil {
+		key.IPMode, key.IPRanges, key.IPRegions = *input.IPMode, input.IPRanges, input.IPRegions
+	}
 	key.DailyBudgetMicros, key.MonthlyBudgetMicros, key.MaxConcurrent, key.RequestsPerMinute = input.DailyBudgetMicros, input.MonthlyBudgetMicros, input.MaxConcurrent, input.RequestsPerMinute
 	if a.DB.Create(&key).Error != nil {
 		fail(c, 500, "密钥保存失败")
@@ -88,6 +97,9 @@ func (a *App) updateAPIKey(c *gin.Context) {
 		return
 	}
 	updates := map[string]any{"name": input.Name, "expires_at": input.ExpiresAt, "budget_micros": input.BudgetMicros, "allowed_models": jsonString(input.AllowedModels)}
+	if input.IPMode != nil {
+		updates["ip_mode"], updates["ip_ranges"], updates["ip_regions"] = *input.IPMode, jsonString(input.IPRanges), jsonString(input.IPRegions)
+	}
 	updates["daily_budget_micros"], updates["monthly_budget_micros"], updates["max_concurrent"], updates["requests_per_minute"] = input.DailyBudgetMicros, input.MonthlyBudgetMicros, input.MaxConcurrent, input.RequestsPerMinute
 	if input.Enabled != nil {
 		updates["enabled"] = *input.Enabled

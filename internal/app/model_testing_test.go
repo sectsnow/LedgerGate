@@ -95,6 +95,9 @@ func TestModelTestingProtocolsAndKeys(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", protocol, stream), func(t *testing.T) {
 				result := runModelTest(t, h, cookie, channel, object{"model": "test-model", "protocol": protocol, "prompt": "OK?", "max_tokens": 512, "stream": stream})
+				if log := latestRequestForTest(t, a); log.ClientIP != "192.0.2.1" {
+					t.Fatal("model testing did not record the caller IP", log.ClientIP)
+				}
 				if !result.Success || result.Text != "OK" || result.Status != 200 || result.InputTokens == nil || *result.InputTokens != 10 || result.OutputTokens == nil || *result.OutputTokens != 5 {
 					t.Fatalf("wrong test result %+v", result)
 				}

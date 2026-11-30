@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { Download, Monitor } from "lucide-react";
-import { version } from "../package.json";
 import { api } from "./api";
 import CopyButton from "./CopyButton";
 
-const releaseURL = `https://github.com/sectsnow/LedgerGate/releases/download/v${version}`;
+const releaseURL = "https://github.com/sectsnow/LedgerGate/releases/latest/download";
 
 export default function WidgetCredentialPanel() {
   const [configured, setConfigured] = useState<boolean | null>(null);

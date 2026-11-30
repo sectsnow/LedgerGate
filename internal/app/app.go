@@ -26,8 +26,9 @@ import (
 )
 
 type Config struct {
-	DataDir       string
-	AdminPassword string
+	DataDir        string
+	AdminPassword  string
+	TrustedProxies []string
 }
 
 type channelState struct {
@@ -47,12 +48,14 @@ type App struct {
 	authMu         sync.RWMutex
 	passwordHash   []byte
 	dataDir        string
+	trustedProxies []string
 	adminPassword  string
 	envPassword    bool
 	runtimeMu      sync.RWMutex
 	backupMu       sync.Mutex
 	priceSyncMu    sync.Mutex
 	modelSyncMu    sync.Mutex
+	geoIPMu        sync.Mutex
 	keyTrafficMu   sync.Mutex
 	keyTraffic     map[uint]*keyTraffic
 	notificationMu sync.Mutex
@@ -80,6 +83,9 @@ func Open(config Config) (*App, error) {
 }
 
 func open(config Config) (*App, error) {
+	if err := validateTrustedProxies(config.TrustedProxies); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(config.DataDir, 0700); err != nil {
 		return nil, err
 	}
@@ -161,7 +167,7 @@ func open(config Config) (*App, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.MaxIdleConnsPerHost = 20
-	app := &App{DB: db, aead: aead, passwordHash: hash, dataDir: config.DataDir, adminPassword: password, envPassword: config.AdminPassword != "",
+	app := &App{DB: db, aead: aead, passwordHash: hash, dataDir: config.DataDir, trustedProxies: config.TrustedProxies, adminPassword: password, envPassword: config.AdminPassword != "",
 		nextRequestID: uint(time.Now().UnixMicro()),
 		client:        &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		weights:       map[uint]int{}, health: map[uint]channelState{}, monitoring: map[uint]bool{}, loginAttempts: map[string][]time.Time{}}
@@ -368,6 +374,9 @@ func (a *App) gatewayAuth(c *gin.Context) {
 		fail(c, 403, "网关密钥已到期")
 		return
 	}
+	if !a.checkKeyIP(c, key) {
+		return
+	}
 	if key.BudgetMicros != nil && key.UsedMicros >= *key.BudgetMicros {
 		fail(c, 429, "网关密钥已达到消费上限")
 		return
@@ -410,6 +419,7 @@ func (a *App) RunTasks(ctx context.Context) {
 	start(5*time.Second, a.checkDueAccounts)
 	start(5*time.Second, a.deliverAlerts)
 	start(time.Minute, a.syncDueTasks)
+	start(time.Minute, a.syncGeoIPDatabase)
 	start(time.Hour, func(ctx context.Context) {
 		if err := a.cleanupHistory(ctx, time.Now()); err != nil {
 			slog.Error("历史记录清理失败", "error", err)

@@ -217,6 +217,9 @@ export type Key = {
   enabled: boolean;
   expires_at: string | null;
   allowed_models: string[] | null;
+  ip_mode: "" | "allow" | "deny";
+  ip_ranges: string[] | null;
+  ip_regions: string[] | null;
   budget_micros: number | null;
   daily_budget_micros: number | null;
   monthly_budget_micros: number | null;
@@ -234,6 +237,7 @@ export type RequestLog = {
   id: number;
   metrics_version: number;
   request_id: string;
+  client_ip?: string;
   key_id: number;
   key_name: string;
   channel_id: number;
@@ -360,6 +364,8 @@ export type RuntimeOptions = {
   notification_accounts: number[] | null;
   price_sync_hours: number;
   model_sync_hours: number;
+  geoip_update_days: number;
+  geoip_update_time: string;
 };
 export type Settings = {
   runtime: RuntimeOptions;

@@ -4,6 +4,7 @@ import { protocolNames, type ChannelRow, type RequestLog } from "./api";
 import type { DataTone } from "./themes";
 import { averageOutputTPS, requestTiming } from "./requestTiming";
 import { requestEndLabel } from "./requestEnd";
+import RequestIPLocation from "./RequestIPLocation";
 import "./request-metrics.css";
 
 const exact = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -91,9 +92,10 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
         {children}
       </div>
       <div className="request-log-context">
-        <span title={modern ? "请求开始时间" : "历史记录保存时间"}><Clock3 size={14} />{date(row.started_at || row.created_at)}</span>
-        <span title="调用网关密钥的名称"><KeyRound size={14} />{row.key_name || (row.key_id ? `密钥 #${row.key_id} · 名称未记录` : "未记录密钥")}</span>
-        <span>{row.stream ? "流式 SSE" : "非流式"} · 尝试 {row.attempts} 次</span>
+        <Metric icon={<Clock3 size={16} />} label={modern ? "开始时间" : "记录时间"} value={date(row.started_at || row.created_at)} />
+        <Metric icon={<KeyRound size={16} />} label="调用密钥" title={row.key_name || undefined} value={<span className="request-context-key">{row.key_name || (row.key_id ? `密钥 #${row.key_id} · 名称未记录` : "未记录密钥")}</span>} />
+        <RequestIPLocation ip={row.client_ip} />
+        <Metric icon={<Radio size={16} />} label="请求方式" value={`${row.stream ? "流式 SSE" : "非流式"} · 尝试 ${row.attempts} 次`} />
       </div>
       <div className="request-log-metrics">
         <Metric icon={<Timer size={16} />} label="总耗时" value={duration(row.duration_ms)} />

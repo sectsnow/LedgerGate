@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"math"
+	"time"
 )
 
 type RuntimeOptions struct {
@@ -22,9 +23,14 @@ type RuntimeOptions struct {
 	NotificationAccounts    []uint   `json:"notification_accounts" gorm:"serializer:json;type:text"`
 	PriceSyncHours          int      `json:"price_sync_hours" gorm:"not null;default:0"`
 	ModelSyncHours          int      `json:"model_sync_hours" gorm:"not null;default:12"`
+	GeoIPUpdateDays         int      `json:"geoip_update_days" gorm:"not null;default:7"`
+	GeoIPUpdateTime         string   `json:"geoip_update_time" gorm:"not null;default:'04:00'"`
 }
 
 func (options RuntimeOptions) validate() error {
+	if err := validateGeoIPSchedule(options.GeoIPUpdateDays, options.GeoIPUpdateTime); err != nil {
+		return err
+	}
 	if options.RequestDigestDays < 0 || options.RequestDigestDays > 90 || options.RequestDigestLimit < 0 || options.RequestDigestLimit > 100000 {
 		return errors.New("摘要保留须为 1–90 天、1–100000 条；0 使用默认 7 天、5000 条")
 	}
@@ -49,6 +55,20 @@ func (options RuntimeOptions) validate() error {
 	return nil
 }
 
+func validateGeoIPSchedule(days int, clock string) error {
+	if days < 0 || days > 90 {
+		return errors.New("GeoIP 更新间隔须为 0–90 天，0 表示关闭")
+	}
+	if clock == "" {
+		return nil
+	}
+	parsed, err := time.Parse("15:04", clock)
+	if err != nil || parsed.Format("15:04") != clock {
+		return errors.New("GeoIP 更新时间须为 HH:MM 格式")
+	}
+	return nil
+}
+
 var notificationKinds = map[string]bool{
 	"low_balance": true, "monitor_error": true, "recovered": true, "rates_changed": true,
 	"announcement": true, "monitor_warning": true, "monitor_warning_recovered": true,
@@ -61,5 +81,5 @@ func (a *App) runtimeOptions() RuntimeOptions {
 	if a.DB.First(&setting, 1).Error == nil {
 		return setting.RuntimeOptions
 	}
-	return RuntimeOptions{FirstOutputSeconds: 60, StreamIdleSeconds: 120, RequestTimeoutSeconds: 600, MaxAttempts: 8, MonitorConcurrency: 4, NotificationType: "webhook", SubscriptionLowPercent: 10, SubscriptionExpiryHours: 72, NotificationRetries: 10, ModelSyncHours: 12}
+	return RuntimeOptions{FirstOutputSeconds: 60, StreamIdleSeconds: 120, RequestTimeoutSeconds: 600, MaxAttempts: 8, MonitorConcurrency: 4, NotificationType: "webhook", SubscriptionLowPercent: 10, SubscriptionExpiryHours: 72, NotificationRetries: 10, ModelSyncHours: 12, GeoIPUpdateDays: 7, GeoIPUpdateTime: "04:00"}
 }

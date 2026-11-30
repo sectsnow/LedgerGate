@@ -247,6 +247,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 		keyName += fmt.Sprintf(" · 渠道 #%d Key", input.KeyChannelID)
 	}
 	log := RequestLog{RequestID: "test_" + randomToken()[:20], KeyName: keyName, ChannelID: channel.ID, ChannelName: channel.Name, Model: input.Model, Protocol: input.Protocol, UpstreamModel: input.Model, UpstreamProtocol: input.Protocol, Stream: input.Stream, Attempts: 1, Status: 502, CreatedAt: started, StartedAt: &started, MetricsVersion: 2, CostStatus: "unknown"}
+	log.ClientIP = requestClientIP(c)
 	routeRate := a.recordRequestRoute(&log, Route{Model: input.Model}, channel, input.Protocol)
 	var trace *requestTrace
 	defer func() {

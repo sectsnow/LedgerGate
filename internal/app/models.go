@@ -115,6 +115,9 @@ type APIKey struct {
 	Enabled             bool       `json:"enabled"`
 	ExpiresAt           *time.Time `json:"expires_at"`
 	AllowedModels       []string   `json:"allowed_models" gorm:"serializer:json;type:text"`
+	IPMode              string     `json:"ip_mode" gorm:"not null;default:''"`
+	IPRanges            []string   `json:"ip_ranges" gorm:"serializer:json;type:text"`
+	IPRegions           []string   `json:"ip_regions" gorm:"serializer:json;type:text"`
 	BudgetMicros        *int64     `json:"budget_micros"`
 	DailyBudgetMicros   *int64     `json:"daily_budget_micros"`
 	MonthlyBudgetMicros *int64     `json:"monthly_budget_micros"`
@@ -139,6 +142,7 @@ type RequestLog struct {
 	ID                 uint               `json:"id" gorm:"primaryKey"`
 	MetricsVersion     int                `json:"metrics_version" gorm:"not null;default:0"`
 	RequestID          string             `json:"request_id" gorm:"index"`
+	ClientIP           string             `json:"client_ip" gorm:"not null;default:'';size:45"`
 	KeyID              uint               `json:"key_id"`
 	ChannelID          uint               `json:"channel_id"`
 	AccountName        string             `json:"account_name" gorm:"not null;default:''"`

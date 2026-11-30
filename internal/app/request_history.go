@@ -1,11 +1,20 @@
 package app
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
+
+func requestClientIP(c *gin.Context) string {
+	ip, err := netip.ParseAddr(c.ClientIP())
+	if err != nil || ip.Zone() != "" {
+		return ""
+	}
+	return ip.Unmap().String()
+}
 
 func (a *App) listRequests(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -43,7 +52,7 @@ func (a *App) listRequests(c *gin.Context) {
 		if state != "" && !(state == "running" && activeRequest(log.State)) && state != log.State {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(strings.Join([]string{log.RequestID, log.Model, log.UpstreamModel, log.ChannelName, log.KeyName, log.Error}, "\n")), search) {
+		if search != "" && !strings.Contains(strings.ToLower(strings.Join([]string{log.RequestID, log.Model, log.UpstreamModel, log.ChannelName, log.KeyName, log.ClientIP, log.Error}, "\n")), search) {
 			continue
 		}
 		items = append(items, log)

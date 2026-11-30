@@ -100,9 +100,11 @@ import { budgetMicros } from "./moneyInput";
 import "./gateway-operations.css";
 import BackupPanel from "./BackupPanel";
 import ProxySettings from "./ProxySettings";
+import GeoIPSettings from "./GeoIPSettings";
 import WidgetCredentialPanel from "./WidgetCredentialPanel";
 import NotificationPanel from "./NotificationPanel";
 import KeyModelPicker from "./KeyModelPicker";
+import KeyRegionPicker from "./KeyRegionPicker";
 import DataTransferPanel from "./DataTransferPanel";
 import AdminPasswordPanel, { adminPasswordError } from "./AdminPasswordPanel";
 import BuildInfoPanel, { buildDescription } from "./BuildInfoPanel";
@@ -803,7 +805,7 @@ function App() {
               {current.id === "settings" && <>
                 <WorkspaceTabs prefix="settings" tabs={settingsTabs} selected={section} label="系统设置分类" />
                 {section==="general" && <><ThemePicker value={theme} change={setTheme} /><AdminPasswordPanel /></>}
-                {section==="runtime" && <><ProxySettings key={settingsRevision} /><SettingsForm key={`runtime-${settingsRevision}`} section="runtime" settings={data.settings} run={run} /></>}
+                {section==="runtime" && <><ProxySettings key={settingsRevision} /><GeoIPSettings key={`geoip-${settingsRevision}`} /><SettingsForm key={`runtime-${settingsRevision}`} section="runtime" settings={data.settings} run={run} /></>}
                 {section==="notifications" && <><NotificationPanel key={`notifications-${settingsRevision}`} accounts={data.accounts} defaultRetries={data.settings.runtime.notification_retries} dialog={Dialog} field={Field} /><SettingsForm key={`notify-${settingsRevision}`} section="notifications" settings={data.settings} run={run} /></>}
                 {section==="widget" && <WidgetCredentialPanel key={`widget-${settingsRevision}`} />}
                 {section==="data" && <><SettingsForm key={`data-${settingsRevision}`} section="data" settings={data.settings} run={run} /><DataTransferPanel changed={async settingsImported => { await refresh(); if (settingsImported) setSettingsRevision(value => value + 1); }} /><BackupPanel dialog={Dialog} /></>}
@@ -3305,6 +3307,7 @@ function Keys({
                       <KeyBudgetStatus item={key} />
                       <small className="table-sub">{key.enabled ? key.expires_at && new Date(key.expires_at).getTime() <= Date.now() ? "已到期" : "已启用" : "已停用"}{key.expires_at && ` · 到期 ${date(key.expires_at)}`}</small>
                       <small className="table-sub">{key.allowed_models?.length ? `可用模型：${key.allowed_models.join("、")}` : "全部模型"}</small>
+                      {key.ip_mode && <small className="table-sub">{key.ip_mode === "allow" ? "仅允许指定 IP 或区域" : "禁止指定 IP 或区域"}</small>}
                     </td>
                     <td>
                       <div className="inline-actions">
@@ -3376,6 +3379,9 @@ function KeyControls({ item, availableModels, close, saved }: { item: Key; avail
   const [name, setName] = useState(item.name);
   const [enabled, setEnabled] = useState(item.enabled);
   const [models, setModels] = useState(item.allowed_models || []);
+  const [ipMode, setIPMode] = useState(item.ip_mode || "");
+  const [ipRanges, setIPRanges] = useState((item.ip_ranges || []).join("\n"));
+  const [ipRegions, setIPRegions] = useState(item.ip_regions || []);
   const [expiry, setExpiry] = useState(item.expires_at ? new Date(new Date(item.expires_at).getTime() + 8 * 3600000).toISOString().slice(0, 10) : "");
   const [budget, setBudget] = useState(item.budget_micros == null ? "" : (item.budget_micros / 1e6).toString());
   const [daily, setDaily] = useState(item.daily_budget_micros == null ? "" : (item.daily_budget_micros / 1e6).toString());
@@ -3385,7 +3391,7 @@ function KeyControls({ item, availableModels, close, saved }: { item: Key; avail
   return <Dialog title="编辑网关密钥限制" close={close}><form onSubmit={async event => {
     event.preventDefault(); setError(""); setBusy(true);
     try {
-      await api(`/keys/${item.id}`, "PUT", { name, enabled, allowed_models: models, expires_at: expiry ? new Date(`${expiry}T23:59:59.999+08:00`).toISOString() : null, budget_micros: budgetMicros(budget), daily_budget_micros: budgetMicros(daily), monthly_budget_micros: budgetMicros(monthly), max_concurrent: concurrent, requests_per_minute: rpm });
+      await api(`/keys/${item.id}`, "PUT", { name, enabled, allowed_models: models, expires_at: expiry ? new Date(`${expiry}T23:59:59.999+08:00`).toISOString() : null, budget_micros: budgetMicros(budget), daily_budget_micros: budgetMicros(daily), monthly_budget_micros: budgetMicros(monthly), max_concurrent: concurrent, requests_per_minute: rpm, ip_mode: ipMode, ip_ranges: ipRanges.split(/[\n,，]+/).map(value => value.trim()).filter(Boolean), ip_regions: ipRegions });
       await saved(); close();
     } catch (error) { setError((error as Error).message); } finally { setBusy(false); }
   }}><div className="form-grid">
@@ -3397,6 +3403,8 @@ function KeyControls({ item, availableModels, close, saved }: { item: Key; avail
     <Field label="每分钟请求上限" hint="0 不限；滚动 60 秒窗口。"><input type="number" required min="0" max="10000" value={rpm} onChange={event => setRPM(Number(event.target.value))} /></Field>
     <Field label="有效期截至（北京时间）" hint="包含所选日期；留空表示不过期。"><input type="date" value={expiry} onChange={event => setExpiry(event.target.value)} /></Field>
     <label className="checkbox"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />启用此密钥</label>
+    <Field label="IP 与区域访问限制"><select value={ipMode} onChange={event => setIPMode(event.target.value as Key["ip_mode"])}><option value="">不限制</option><option value="allow">仅允许匹配的 IP 或区域</option><option value="deny">禁止匹配的 IP 或区域</option></select></Field>
+    {ipMode && <><Field label="IP 地址或网段" hint="每行一条，例如 203.0.113.5、2001:db8::/32；可与区域一起填写。"><textarea value={ipRanges} onChange={event => setIPRanges(event.target.value)} rows={3} /></Field><KeyRegionPicker selected={ipRegions} change={setIPRegions} disabled={busy} /></>}
     <div className="full"><KeyModelPicker available={availableModels} selected={models} change={setModels} disabled={busy} /></div>
   </div><p className="field-hint">达到预算后阻止新请求，在途请求仍可产生费用；未知费用不计入，不能视为上游账单硬上限。周期用量自升级后开始记录，按请求开始日计入；限流窗口在服务重启后重置。</p>{error && <p className="form-error" role="alert">{error}</p>}<div className="form-footer"><button type="button" className="secondary" onClick={close}>取消</button><Button className="primary" busy={busy} type="submit">保存限制</Button></div></form></Dialog>;
 }
@@ -3446,7 +3454,7 @@ function SettingsForm({
         {section==="runtime" && <details open className="runtime-options"><summary><RefreshCw size={15} aria-hidden="true" />定时价格同步与模型发现</summary><div className="form-grid">
           <Field label="价格同步周期（小时）" hint="0 表示关闭，手动价格保持不变。"><input required type="number" min="0" max="720" value={form.runtime.price_sync_hours} onChange={event => setRuntime("price_sync_hours", Number(event.target.value))} /></Field>
           <Field label="模型发现周期（小时）" hint="0 表示关闭，发现结果在渠道中预览，确认同步后修改已选模型。"><input required type="number" min="0" max="720" value={form.runtime.model_sync_hours} onChange={event => setRuntime("model_sync_hours", Number(event.target.value))} /></Field>
-        </div>{settings.sync_tasks?.map(task => <p className="field-hint" key={task.name}>{task.name === "prices" ? "价格同步" : "模型发现"}：{task.started_at && !task.finished_at ? "正在运行" : task.summary || "尚未执行"} · 上次成功 {date(task.last_success_at)}{task.error && ` · ${task.error}`}</p>)}</details>}
+        </div>{settings.sync_tasks?.filter(task => task.name === "prices" || task.name === "models").map(task => <p className="field-hint" key={task.name}>{task.name === "prices" ? "价格同步" : "模型发现"}：{task.started_at && !task.finished_at ? "正在运行" : task.summary || "尚未执行"} · 上次成功 {date(task.last_success_at)}{task.error && ` · ${task.error}`}</p>)}</details>}
         <div className="form-grid">
           {section==="notifications" && <Field label="同类告警冷却（分钟）">
             <input

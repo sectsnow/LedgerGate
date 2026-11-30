@@ -42,7 +42,7 @@ func transferFixture(t *testing.T) (*App, string) {
 		t.Fatal(err)
 	}
 	token := "sk-" + randomToken()
-	key := APIKey{ID: 505, Name: "source-key", Enabled: true, Prefix: token[:11], Digest: digest(token), TokenCipher: a.seal(token), AllowedModels: []string{group.Name}, BudgetMicros: intPointer(2500001), UsedMicros: 17}
+	key := APIKey{ID: 505, Name: "source-key", Enabled: true, Prefix: token[:11], Digest: digest(token), TokenCipher: a.seal(token), AllowedModels: []string{group.Name}, IPMode: "deny", IPRanges: []string{"192.0.2.0/24"}, IPRegions: []string{"CN-22"}, BudgetMicros: intPointer(2500001), UsedMicros: 17}
 	if err := a.DB.Create(&key).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestDataTransferCrossInstanceRoundTripPreviewAndDuplicateSkip(t *testing.T)
 	var key APIKey
 	target.DB.First(&key)
 	plain, err := target.unseal(key.TokenCipher)
-	if err != nil || plain != token || key.Digest != digest(token) || key.Enabled || key.UsedMicros != 17 || key.BudgetMicros == nil || *key.BudgetMicros != 2500001 {
+	if err != nil || plain != token || key.Digest != digest(token) || key.Enabled || key.UsedMicros != 17 || key.BudgetMicros == nil || *key.BudgetMicros != 2500001 || key.IPMode != "deny" || !reflect.DeepEqual(key.IPRanges, []string{"192.0.2.0/24"}) || !reflect.DeepEqual(key.IPRegions, []string{"CN-22"}) {
 		t.Fatal("gateway key, budget or cumulative usage was lost")
 	}
 	var setting Setting

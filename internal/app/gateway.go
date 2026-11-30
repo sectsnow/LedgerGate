@@ -188,6 +188,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	requestID := "req_" + randomToken()[:20]
 	c.Header("X-Request-ID", requestID)
 	log := RequestLog{RequestID: requestID, KeyID: c.GetUint("key_id"), KeyName: c.GetString("key_name"), Protocol: protocol, Status: 502, CreatedAt: started, StartedAt: &started, MetricsVersion: 2, CostStatus: "unknown"}
+	log.ClientIP = requestClientIP(c)
 	trace := a.beginRequestTrace(&log)
 	c.Set("request_trace", trace)
 	responseWriter := &requestCaptureWriter{ResponseWriter: c.Writer, trace: trace, ctx: c.Request.Context()}

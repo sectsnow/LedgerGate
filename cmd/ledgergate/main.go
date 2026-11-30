@@ -66,7 +66,13 @@ func run() error {
 	if addr == "" {
 		addr = "0.0.0.0:8080"
 	}
-	application, err := app.Open(app.Config{DataDir: dataDir, AdminPassword: os.Getenv("LEDGERGATE_ADMIN_PASSWORD")})
+	var trustedProxies []string
+	if value := strings.TrimSpace(os.Getenv("LEDGERGATE_TRUSTED_PROXIES")); value != "" {
+		for _, proxy := range strings.Split(value, ",") {
+			trustedProxies = append(trustedProxies, strings.TrimSpace(proxy))
+		}
+	}
+	application, err := app.Open(app.Config{DataDir: dataDir, AdminPassword: os.Getenv("LEDGERGATE_ADMIN_PASSWORD"), TrustedProxies: trustedProxies})
 	if err != nil {
 		return err
 	}

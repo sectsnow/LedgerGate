@@ -1,5 +1,6 @@
 /data/
 /bin/
+/ledgergate
 /web/node_modules/
 /web/dist/
 /web/static/app/
