@@ -320,7 +320,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 		req.Header.Set("Accept", "text/event-stream")
 	}
 	trace = a.beginRequestTrace(&log)
-	a.traceAttempt(trace, log)
+	a.traceAttempt(trace, log, 0, 0, "", started)
 	trace.setRequest(log, object{"model": input.Model, "stream": input.Stream, "note": "模型测试正文未记录"})
 	// 单次请求，不使用网关重试，也不改变渠道的启用或冷却状态。
 	resp, err := a.doRequest(req, channel.UseProxy)

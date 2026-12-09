@@ -8,7 +8,7 @@ func recordRoutingQuality(tx *gorm.DB, log *RequestLog, payload requestPayload) 
 	if log.Attempts == 0 {
 		return nil
 	}
-	values := map[string]any{"observed_requests": gorm.Expr("observed_requests + 1"), "last_request_unix": gorm.Expr("MAX(COALESCE(last_request_unix,0), ?)", log.CreatedAt.Unix())}
+	values := map[string]any{"observed_requests": gorm.Expr("observed_requests + 1")}
 	if log.Status >= 200 && log.Status < 400 {
 		column := "first_attempt_successes"
 		if log.Attempts > 1 {

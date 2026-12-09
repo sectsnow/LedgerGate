@@ -84,6 +84,10 @@ func saveRequestSummary(tx *gorm.DB, log RequestLog, payload requestPayload, opt
 	attempts := make([]requestAttempt, 0, min(len(payload.Attempts), 32))
 	for _, item := range payload.Attempts[:min(len(payload.Attempts), 32)] {
 		item.Error = diagnosticClass(item.Status)
+		if label := (upstreamDiagnostic{Kind: item.UpstreamErrorKind}).label(); label != "" {
+			item.Error = label
+		}
+		item.UpstreamErrorCode = ""
 		item.Reason = routingClass(item.Reason)
 		item.IncompleteReason = ""
 		item.ChannelName = shortMetadata(item.ChannelName)

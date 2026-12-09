@@ -208,7 +208,7 @@ func TestRequestMetricsGatewayTimingsAndSnapshots(t *testing.T) {
 				t.Fatal(response.Code, response.Body.String())
 			}
 			log := latestRequestForTest(t, a)
-			if log.MetricsVersion != 2 || log.KeyName != "Ubuntu" || log.ChannelName != channel.Name || log.Model != group.Name || log.UpstreamModel != "actual-upstream-model" || log.Protocol != to || log.UpstreamProtocol != from || !log.UsageRecorded || log.StartedAt == nil || log.FinishedAt == nil {
+			if log.MetricsVersion != 3 || log.KeyName != "Ubuntu" || log.ChannelName != channel.Name || log.Model != group.Name || log.UpstreamModel != "actual-upstream-model" || log.Protocol != to || log.UpstreamProtocol != from || !log.UsageRecorded || log.StartedAt == nil || log.FinishedAt == nil {
 				t.Fatalf("missing request snapshot: %+v", log)
 			}
 			if protocol != "cross" && log.ReasoningEffort != "max" {

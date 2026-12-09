@@ -42,17 +42,7 @@ func (a *App) Router() http.Handler {
 		c.Next()
 	})
 	r.Use(func(c *gin.Context) {
-		// 恢复必须等所有请求和后台写入完成，数据库和主密钥一起切换。
-		if c.Request.Method == http.MethodPost && c.Request.URL.Path == "/api/backup/restore" {
-			a.runtimeMu.RLock()
-			authorized := a.requireAdmin(c)
-			a.runtimeMu.RUnlock()
-			if !authorized {
-				return
-			}
-			a.runtimeMu.Lock()
-			defer a.runtimeMu.Unlock()
-		} else {
+		if c.Request.Method != http.MethodPost || c.Request.URL.Path != "/api/backup/restore" {
 			a.runtimeMu.RLock()
 			defer a.runtimeMu.RUnlock()
 		}
@@ -64,6 +54,7 @@ func (a *App) Router() http.Handler {
 	r.POST("/api/login", a.login)
 	r.GET("/api/setup", a.setupStatus)
 	r.POST("/api/setup", a.setupAdmin)
+	r.POST("/api/backup/restore", a.restoreBackup)
 	r.GET("/api/widget/overview", a.widgetOverview)
 	api := r.Group("/api", a.admin)
 	api.GET("/version", a.versionInfo)
@@ -90,12 +81,16 @@ func (a *App) Router() http.Handler {
 	api.PUT("/geoip", a.saveGeoIPSchedule)
 	api.POST("/geoip/update", a.updateGeoIPDatabase)
 	api.POST("/backup", a.createBackup)
-	api.POST("/backup/restore", a.restoreBackup)
+	api.GET("/backup/automatic", a.automaticBackupStatus)
+	api.PUT("/backup/automatic", a.saveBackupSchedule)
+	api.POST("/backup/automatic", a.runAutomaticBackup)
+	api.GET("/backup/automatic/:name", a.downloadAutomaticBackup)
 	api.GET("/data-transfer", a.transferCatalog)
 	api.POST("/data-transfer/export", a.exportData)
 	api.POST("/data-transfer/preview", a.previewDataImport)
 	api.POST("/data-transfer/import", a.importData)
 	api.GET("/accounts", a.accounts)
+	api.GET("/account-finance", a.accountFinance)
 	api.POST("/accounts/:id/tokens/reveal", a.revealAccountToken)
 	api.GET("/accounts/:id/icon", a.accountIcon)
 	api.POST("/accounts/:id/icon/candidates", a.accountIconCandidates)
@@ -170,6 +165,7 @@ func (a *App) Router() http.Handler {
 		}
 		a.mu.Lock()
 		delete(a.groupRouting, id)
+		delete(a.lastGroupSuccess, id)
 		a.mu.Unlock()
 		c.Status(204)
 	})
@@ -232,6 +228,7 @@ func (a *App) Router() http.Handler {
 	api.GET("/requests", a.listRequests)
 	api.POST("/requests/ip-locations", a.requestIPLocations)
 	api.GET("/request-quality", a.requestQuality)
+	api.GET("/request-attempt-quality", a.requestAttemptQuality)
 	api.GET("/requests/:id", a.requestDetail)
 	api.GET("/alerts", a.listAlerts)
 	api.GET("/announcements", a.listAnnouncements)
@@ -960,6 +957,12 @@ func (a *App) saveSettings(c *gin.Context) {
 
 func (a *App) overview(c *gin.Context) {
 	now := time.Now()
+	db := a.DB.WithContext(c.Request.Context())
+	scope := c.Query("scope")
+	if scope != "" && scope != "dashboard" && scope != "analytics" {
+		fail(c, 400, "概览范围无效")
+		return
+	}
 	var result struct {
 		Requests            int64 `json:"requests"`
 		Errors              int64 `json:"errors"`
@@ -967,10 +970,15 @@ func (a *App) overview(c *gin.Context) {
 		OutputTokens        int64 `json:"output_tokens"`
 		CostMicros          int64 `json:"cost_micros"`
 		CostUnknownRequests int64 `json:"cost_unknown_requests"`
+		CostPartialRequests int64 `json:"cost_partial_requests"`
+		CostPartialMicros   int64 `json:"cost_partial_micros"`
 	}
 	// 按当前小时及之前 23 个小时统计，与请求趋势使用相同的小时桶。
 	start := now.Truncate(time.Hour).Add(-23 * time.Hour).Unix()
-	err := a.DB.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests").Scan(&result).Error
+	if scope == "dashboard" {
+		start = usageDay(now).Unix()
+	}
+	err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests, COALESCE(SUM(cost_partial_requests), 0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros), 0) AS cost_partial_micros").Scan(&result).Error
 	if err != nil {
 		fail(c, 500, "读取统计失败")
 		return
@@ -983,20 +991,32 @@ func (a *App) overview(c *gin.Context) {
 		OutputTokens        int64 `json:"output_tokens"`
 		CostMicros          int64 `json:"cost_micros"`
 		CostUnknownRequests int64 `json:"cost_unknown_requests"`
+		CostPartialRequests int64 `json:"cost_partial_requests"`
 	}{}
-	if err := a.DB.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("hour, SUM(requests) AS requests, SUM(errors) AS errors, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests").Group("hour").Order("hour").Scan(&series).Error; err != nil {
+	if err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("hour, SUM(requests) AS requests, SUM(errors) AS errors, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests, SUM(cost_partial_requests) AS cost_partial_requests").Group("hour").Order("hour").Scan(&series).Error; err != nil {
 		fail(c, 500, "读取请求趋势失败")
 		return
 	}
-	activity, err := a.requestActivity(now)
+	activity := []RequestDay{}
+	accountSummaries := []AccountSummary{}
+	switch scope {
+	case "dashboard":
+		activity = append(activity, RequestDay{Date: usageDay(now).Format("2006-01-02"), Requests: result.Requests, Errors: result.Errors, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, CostMicros: result.CostMicros, CostUnknownRequests: result.CostUnknownRequests, CostPartialRequests: result.CostPartialRequests, CostPartialMicros: result.CostPartialMicros})
+		accountSummaries, err = a.accountSummary(c.Request.Context(), now, 0)
+	case "analytics":
+		activity, err = a.requestActivity(now)
+	default:
+		activity, err = a.requestActivity(now)
+		if err == nil {
+			accountSummaries, err = a.accountSummary(c.Request.Context(), now, 30)
+		}
+	}
 	if err != nil {
-		fail(c, 500, "读取请求活跃度失败")
+		fail(c, 500, "读取概览汇总失败")
 		return
 	}
-	accountSummaries, err := a.accountOverview(now)
-	if err != nil {
-		fail(c, 500, "读取账户汇总失败")
-		return
-	}
-	c.JSON(200, gin.H{"requests": result.Requests, "errors": result.Errors, "input_tokens": result.InputTokens, "output_tokens": result.OutputTokens, "cost_micros": result.CostMicros, "cost_unknown_requests": result.CostUnknownRequests, "series": series, "activity": activity, "account_summaries": accountSummaries})
+	a.mu.Lock()
+	accounting := a.accounting
+	a.mu.Unlock()
+	c.JSON(200, gin.H{"requests": result.Requests, "errors": result.Errors, "input_tokens": result.InputTokens, "output_tokens": result.OutputTokens, "cost_micros": result.CostMicros, "cost_unknown_requests": result.CostUnknownRequests, "cost_partial_requests": result.CostPartialRequests, "cost_partial_micros": result.CostPartialMicros, "series": series, "activity": activity, "account_summaries": accountSummaries, "accounting": accounting})
 }

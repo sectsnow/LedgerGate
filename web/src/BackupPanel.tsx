@@ -1,6 +1,7 @@
 import { useId, useState, type ComponentType, type ReactNode } from "react";
 import { Archive, ArchiveRestore, Download, LoaderCircle, Upload } from "lucide-react";
 import { backupPasswordError } from "./backupPasswordError";
+import AutomaticBackup from "./AutomaticBackup";
 import "./data-transfer.css";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
@@ -57,6 +58,7 @@ export default function BackupPanel({ dialog: Dialog }: { dialog: DialogComponen
       <button className="secondary" disabled={busy || restoring}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}{busy ? "正在创建…" : "下载加密备份"}</button>
       {error && <p className="form-error" role="alert">{error}</p>}
     </form>
+    <AutomaticBackup />
     <details className="backup-help"><summary><span className="icon-label"><ArchiveRestore size={15} aria-hidden="true" />恢复备份</span></summary>
       <form className="backup-restore" onSubmit={event => {
         event.preventDefault(); setRestoreError("");
@@ -76,7 +78,7 @@ export default function BackupPanel({ dialog: Dialog }: { dialog: DialogComponen
     </details>
     {confirming && <Dialog title="确认恢复完整备份" close={() => { if (!restoring) setConfirming(false); }}>
       <p>将使用“{file?.name}”替换当前全部账户、渠道、模型、密钥、设置和用量统计，并清空内存中的近期请求。恢复前的原数据会自动保留。</p>
-      <p className="field-hint">恢复会等待正在进行的请求和后台任务完成，期间暂停处理新请求。恢复成功后需要重新登录。旧版备份中的请求明细会先归档，再转换为用量统计。</p>
+      <p className="field-hint">上传和校验期间仍可转发请求。切换数据时会暂停接收新请求并等待在途操作完成。恢复后请重新登录，并检查自动备份设置。</p>
       <div className="form-footer"><button className="secondary" type="button" disabled={restoring} onClick={() => setConfirming(false)}>取消</button><button className="destructive" type="button" disabled={restoring} onClick={() => void restore()}>{restoring ? "正在校验并恢复…" : "确认替换并恢复"}</button></div>
     </Dialog>}
   </section>;

@@ -75,6 +75,7 @@ type widgetTrend struct {
 	OutputTokens        int64  `json:"output_tokens"`
 	CostMicros          int64  `json:"cost_micros"`
 	CostUnknownRequests int64  `json:"cost_unknown_requests"`
+	CostPartialRequests int64  `json:"cost_partial_requests"`
 }
 
 type widgetPeriod struct {
@@ -96,6 +97,8 @@ type widgetPeriod struct {
 	Quality                  *widgetQuality  `json:"quality" gorm:"-"`
 	CostMicros               int64           `json:"cost_micros"`
 	CostUnknownRequests      int64           `json:"cost_unknown_requests"`
+	CostPartialRequests      int64           `json:"cost_partial_requests"`
+	CostPartialMicros        int64           `json:"cost_partial_micros"`
 	Trend                    []widgetTrend   `json:"trend" gorm:"-"`
 	Models                   []widgetRank    `json:"models" gorm:"-"`
 	Channels                 []widgetRank    `json:"channels" gorm:"-"`
@@ -161,13 +164,14 @@ func (a *App) widgetOverview(c *gin.Context) {
 				COALESCE(SUM(cache_sample_requests),0) AS cache_sample_requests, COALESCE(SUM(cache_sample_input_tokens),0) AS cache_sample_input_tokens,
 				COALESCE(SUM(cache_sample_read_tokens),0) AS cache_sample_read_tokens, COALESCE(SUM(cache_hit_requests),0) AS cache_hit_requests,
 				COALESCE(SUM(cache_write_sample_requests),0) AS cache_write_sample_requests,
-				COALESCE(SUM(cost_micros),0) AS cost_micros, COALESCE(SUM(cost_unknown_requests),0) AS cost_unknown_requests`).Scan(&period).Error; err != nil {
+				COALESCE(SUM(cost_micros),0) AS cost_micros, COALESCE(SUM(cost_unknown_requests),0) AS cost_unknown_requests,
+				COALESCE(SUM(cost_partial_requests),0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros),0) AS cost_partial_micros`).Scan(&period).Error; err != nil {
 			return err
 		}
 		period.Days, period.RetentionDays = days, setting.RequestSummaryRetentionDays
 		storedTrend := []widgetTrend{}
 		if err := tx.Model(&RequestDay{}).Where("date >= ? AND date <= ?", start.Format("2006-01-02"), today).
-			Select("date, requests, errors, input_tokens, output_tokens, cost_micros, cost_unknown_requests").Order("date").Scan(&storedTrend).Error; err != nil {
+			Select("date, requests, errors, input_tokens, output_tokens, cost_micros, cost_unknown_requests, cost_partial_requests").Order("date").Scan(&storedTrend).Error; err != nil {
 			return err
 		}
 		trendByDate := make(map[string]widgetTrend, len(storedTrend))

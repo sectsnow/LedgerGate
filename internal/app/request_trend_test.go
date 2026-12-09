@@ -15,7 +15,7 @@ func TestOverviewHourlyTrendMetrics(t *testing.T) {
 	start := hour - 23*3600
 	rows := []RequestHour{
 		{Hour: start, ChannelID: 1, Model: "a", Requests: 2, Errors: 1, InputTokens: 120, OutputTokens: 12, CostMicros: 100, CostUnknownRequests: 1},
-		{Hour: start, ChannelID: 2, Model: "a", Requests: 3, Errors: 1, InputTokens: 180, OutputTokens: 18, CostMicros: 200},
+		{Hour: start, ChannelID: 2, Model: "a", Requests: 3, Errors: 1, InputTokens: 180, OutputTokens: 18, CostMicros: 200, CostPartialRequests: 1, CostPartialMicros: 80},
 		{Hour: start, ChannelID: 1, Model: "b", Requests: 1, Errors: 1, InputTokens: 10, CostUnknownRequests: 1},
 		{Hour: hour, ChannelID: 1, Model: "a", Requests: 2, CostUnknownRequests: 2},
 		{Hour: start - 3600, ChannelID: 1, Model: "a", Requests: 999, Errors: 999, InputTokens: 999, OutputTokens: 999, CostMicros: 999, CostUnknownRequests: 999},
@@ -35,8 +35,8 @@ func TestOverviewHourlyTrendMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []map[string]int64{
-		{"hour": start, "requests": 6, "errors": 3, "input_tokens": 310, "output_tokens": 30, "cost_micros": 300, "cost_unknown_requests": 2},
-		{"hour": hour, "requests": 2, "errors": 0, "input_tokens": 0, "output_tokens": 0, "cost_micros": 0, "cost_unknown_requests": 2},
+		{"hour": start, "requests": 6, "errors": 3, "input_tokens": 310, "output_tokens": 30, "cost_micros": 300, "cost_unknown_requests": 2, "cost_partial_requests": 1},
+		{"hour": hour, "requests": 2, "errors": 0, "input_tokens": 0, "output_tokens": 0, "cost_micros": 0, "cost_unknown_requests": 2, "cost_partial_requests": 0},
 	}
 	if !reflect.DeepEqual(result.Series, want) {
 		t.Fatalf("hourly metrics must sum channels/models within the 24-hour window, including zeros and unknown costs\ngot:  %+v\nwant: %+v", result.Series, want)

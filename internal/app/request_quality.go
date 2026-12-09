@@ -24,6 +24,8 @@ type qualityRow struct {
 	CacheWriteSampleRequests int64    `json:"cache_write_sample_requests"`
 	CostMicros               int64    `json:"cost_micros"`
 	UnknownCosts             int64    `json:"unknown_costs"`
+	PartialCosts             int64    `json:"partial_costs"`
+	CostPartialMicros        int64    `json:"cost_partial_micros"`
 	AverageDurationMS        *float64 `json:"average_duration_ms"`
 	AverageFirstTokenMS      *float64 `json:"average_first_token_ms"`
 	OutputPerSecond          *float64 `json:"output_per_second"`
@@ -35,7 +37,7 @@ type qualityRow struct {
 	LastRequestUnix          int64    `json:"last_request_unix"`
 }
 
-func (a *App) requestQuality(c *gin.Context) {
+func requestQualityRange(c *gin.Context) (time.Time, time.Time, bool) {
 	now := time.Now()
 	start, end := now.Truncate(time.Hour).Add(-23*time.Hour), now
 	if c.Query("start") != "" || c.Query("end") != "" {
@@ -44,17 +46,25 @@ func (a *App) requestQuality(c *gin.Context) {
 		start, err = time.ParseInLocation("2006-01-02", c.Query("start"), location)
 		if err != nil {
 			fail(c, 400, "开始日期无效")
-			return
+			return time.Time{}, time.Time{}, false
 		}
 		end, err = time.ParseInLocation("2006-01-02", c.Query("end"), location)
 		if err != nil || end.Before(start) || end.Sub(start) > 364*24*time.Hour {
 			fail(c, 400, "日期范围须为 1–365 天")
-			return
+			return time.Time{}, time.Time{}, false
 		}
 		end = end.AddDate(0, 0, 1)
 		if end.After(now) {
 			end = now
 		}
+	}
+	return start, end, true
+}
+
+func (a *App) requestQuality(c *gin.Context) {
+	start, end, ok := requestQualityRange(c)
+	if !ok {
+		return
 	}
 	group, id, label := "channel_id", "CAST(channel_id AS TEXT)", "COALESCE(NULLIF(MAX(channel_name),''),'未选择渠道')"
 	switch c.DefaultQuery("group_by", "channel") {
@@ -75,6 +85,7 @@ func (a *App) requestQuality(c *gin.Context) {
 			COALESCE(SUM(cache_sample_requests),0) AS cache_sample_requests, COALESCE(SUM(cache_sample_input_tokens),0) AS cache_sample_input_tokens, COALESCE(SUM(cache_sample_read_tokens),0) AS cache_sample_read_tokens,
 			COALESCE(SUM(cache_hit_requests),0) AS cache_hit_requests, COALESCE(SUM(cache_write_sample_requests),0) AS cache_write_sample_requests,
 			COALESCE(SUM(cost_micros),0) AS cost_micros, SUM(cost_unknown_requests) AS unknown_costs,
+			SUM(cost_partial_requests) AS partial_costs, SUM(cost_partial_micros) AS cost_partial_micros,
 			1.0*SUM(duration_ms)/NULLIF(SUM(requests),0) AS average_duration_ms,
 			1.0*SUM(semantic_first_token_ms)/NULLIF(SUM(semantic_first_token_count),0) AS average_first_token_ms,
 			1000.0*NULLIF(SUM(output_tokens),0)/NULLIF(SUM(duration_ms),0) AS output_per_second,

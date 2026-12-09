@@ -69,6 +69,8 @@ pub struct WidgetTrend {
     output_tokens: i64,
     cost_micros: i64,
     cost_unknown_requests: i64,
+    #[serde(default)]
+    cost_partial_requests: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,6 +165,10 @@ pub struct WidgetPeriod {
     quality: Option<WidgetQuality>,
     cost_micros: i64,
     cost_unknown_requests: i64,
+    #[serde(default)]
+    cost_partial_requests: i64,
+    #[serde(default)]
+    cost_partial_micros: i64,
     #[serde(default)]
     trend: Vec<WidgetTrend>,
     models: Vec<WidgetRank>,
@@ -416,6 +422,7 @@ mod tests {
         let period = overview.period.unwrap();
         assert_eq!(period.days, 7);
         assert_eq!(period.cost_unknown_requests, 1);
+        assert_eq!(period.cost_partial_requests, 0);
         assert_eq!(period.trend.len(), 2);
         assert!(!period.trend[0].available);
         assert_eq!(period.trend[1].requests, 3);
@@ -424,6 +431,9 @@ mod tests {
         assert!(period.cache_sample_requests.is_none());
         assert!(period.quality.is_none());
         let mut value: serde_json::Value = serde_json::from_str(body).unwrap();
+        value["period"]["cost_partial_requests"] = 1.into();
+        value["period"]["cost_partial_micros"] = 234.into();
+        value["period"]["trend"][1]["cost_partial_requests"] = 1.into();
         value["period"]["cache_sample_requests"] = 2.into();
         value["period"]["cache_sample_input_tokens"] = 80.into();
         value["period"]["cache_sample_read_tokens"] = 40.into();
@@ -434,6 +444,9 @@ mod tests {
         value["period"]["insights"] = serde_json::json!({"samples":2,"duration":{"samples":2,"p50_ms":100,"p95_ms":200},"first":{"samples":0,"p50_ms":null,"p95_ms":null},"retry_eligible":1,"retry_rescued":1,"wait_samples":2,"wait_ms":500,"savings_samples":1,"baseline_micros":100,"actual_micros":120,"errors":[{"name":"请求等待超时","count":1}],"comparisons":[],"comparison_total":0,"trend":[{"date":"2026-11-25","samples":1,"input_tokens":100,"read_tokens":40}]});
         let overview: WidgetOverview = serde_json::from_value(value).unwrap();
         let encoded = serde_json::to_value(overview).unwrap();
+        assert_eq!(encoded["period"]["cost_partial_requests"], 1);
+        assert_eq!(encoded["period"]["cost_partial_micros"], 234);
+        assert_eq!(encoded["period"]["trend"][1]["cost_partial_requests"], 1);
         assert_eq!(encoded["period"]["cache_sample_read_tokens"], 40);
         assert_eq!(encoded["period"]["cache_write_1h_tokens"], 3);
         assert_eq!(encoded["period"]["quality"]["first_attempt_successes"], 1);

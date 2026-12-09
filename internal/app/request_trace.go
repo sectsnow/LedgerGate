@@ -24,6 +24,9 @@ func boundedDiagnostic(value string) string {
 }
 
 type requestAttempt struct {
+	groupID           uint
+	accountID         uint
+	currency          string
 	ChannelID         uint      `json:"channel_id"`
 	ChannelName       string    `json:"channel_name"`
 	Model             string    `json:"model"`
@@ -37,6 +40,13 @@ type requestAttempt struct {
 	UpstreamRequestID string    `json:"upstream_request_id"`
 	FinishReason      string    `json:"finish_reason"`
 	IncompleteReason  string    `json:"incomplete_reason"`
+	UpstreamErrorKind string    `json:"upstream_error_kind,omitempty"`
+	UpstreamErrorCode string    `json:"upstream_error_code,omitempty"`
+	FirstTokenMS      *int64    `json:"first_token_ms,omitempty"`
+	InputTokens       int64     `json:"input_tokens,omitempty"`
+	OutputTokens      int64     `json:"output_tokens,omitempty"`
+	CacheReadTokens   *int64    `json:"cache_read_tokens,omitempty"`
+	CostMicros        *int64    `json:"cost_micros,omitempty"`
 }
 
 type requestPayload struct {
@@ -99,12 +109,12 @@ func (t *requestTrace) setRequest(log RequestLog, body object) {
 	t.mu.Unlock()
 }
 
-func (a *App) traceAttempt(t *requestTrace, log RequestLog) {
+func (a *App) traceAttempt(t *requestTrace, log RequestLog, groupID uint, accountID uint, currency string, started time.Time) {
 	t.mu.Lock()
 	firstByte := t.log.FirstByteMS
 	t.log = log
 	t.log.State, t.log.Status, t.log.Error, t.log.FirstByteMS = "running", 0, "", firstByte
-	t.attempts = append(t.attempts, requestAttempt{ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: time.Now(), Reason: log.RoutingReason})
+	t.attempts = append(t.attempts, requestAttempt{groupID: groupID, accountID: accountID, currency: strings.ToUpper(strings.TrimSpace(currency)), ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: started, Reason: log.RoutingReason})
 	t.mu.Unlock()
 }
 
@@ -148,6 +158,25 @@ func (t *requestTrace) attemptOutcome(result completion) {
 	last := &t.attempts[len(t.attempts)-1]
 	last.FinishReason, last.IncompleteReason = boundedDiagnostic(result.Finish), boundedDiagnostic(result.IncompleteReason)
 	t.log.FinishReason, t.log.IncompleteReason = last.FinishReason, last.IncompleteReason
+}
+
+func (t *requestTrace) attemptMetrics(log RequestLog, first time.Time, diagnostic upstreamDiagnostic) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last := &t.attempts[len(t.attempts)-1]
+	last.UpstreamErrorKind, last.UpstreamErrorCode = diagnostic.Kind, diagnostic.Code
+	if !first.IsZero() {
+		last.FirstTokenMS = intPointer(max(0, first.Sub(last.StartedAt).Milliseconds()))
+	}
+	if log.UsageRecorded && log.UsageWarning == "" {
+		last.InputTokens, last.OutputTokens = log.InputTokens, log.OutputTokens
+		if log.CacheReadRecorded && log.CacheReadTokens <= log.InputTokens {
+			last.CacheReadTokens = intPointer(log.CacheReadTokens)
+		}
+	}
+	if log.CostStatus == "estimated" {
+		last.CostMicros = intPointer(log.CostMicros)
+	}
 }
 
 func (t *requestTrace) usage(result completion) {
@@ -214,11 +243,13 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 		log.State = "cancelled"
 	}
 	t.endAttempt(log.Status, log.Error)
+	payload := t.payload()
+	finalAttempt := *log
+	sumAttemptCosts(log, payload.Attempts)
 	t.mu.Lock()
 	log.FirstByteMS = t.log.FirstByteMS
 	t.log = *log
 	t.mu.Unlock()
-	payload := t.payload()
 	options := a.runtimeOptions()
 	err := a.DB.Transaction(func(tx *gorm.DB) error {
 		if err := recordRequestUsage(tx, log); err != nil {
@@ -230,21 +261,55 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 		if err := recordKeyUsage(tx, log); err != nil {
 			return err
 		}
-		if err := recordRoutingQuality(tx, log, payload); err != nil {
-			return err
-		}
-		return recordRequestInsights(tx, log, payload)
+		return recordAttemptUsage(tx, payload.Attempts)
 	})
 	if err != nil {
 		slog.Error("请求统计保存失败", "request_id", log.RequestID, "error", err)
-	} else if summaryErr := a.DB.Transaction(func(tx *gorm.DB) error { return saveRequestSummary(tx, *log, payload, options) }); summaryErr != nil {
-		slog.Error("请求摘要保存失败，用量与预算已保存", "request_id", log.RequestID, "error", summaryErr)
+		a.recordAccountingFailure(log.RequestID, "用量和预算保存失败", true)
+	} else if analysisErr := a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := recordRoutingQuality(tx, log, payload); err != nil {
+			return err
+		}
+		return recordRequestInsights(tx, &finalAttempt, payload)
+	}); analysisErr != nil {
+		slog.Error("请求分析保存失败，用量与预算已保存", "request_id", log.RequestID, "error", analysisErr)
+		a.recordAccountingFailure(log.RequestID, "请求分析保存失败", false)
+	}
+	if summaryErr := a.DB.Transaction(func(tx *gorm.DB) error { return saveRequestSummary(tx, *log, payload, options) }); summaryErr != nil {
+		slog.Error("请求摘要保存失败", "request_id", log.RequestID, "error", summaryErr)
+		a.recordAccountingFailure(log.RequestID, "请求摘要保存失败", false)
 	}
 	a.mu.Lock()
 	delete(a.activeRequests, log.ID)
 	a.cacheFinishedRequest(*log, payload)
 	a.mu.Unlock()
 	return err
+}
+
+type accountingFailure struct {
+	Count     int64     `json:"count"`
+	At        time.Time `json:"at"`
+	RequestID string    `json:"request_id"`
+	Message   string    `json:"message"`
+}
+
+type accountingStatus struct {
+	Usage       *accountingFailure `json:"usage,omitempty"`
+	Diagnostics *accountingFailure `json:"diagnostics,omitempty"`
+}
+
+func (a *App) recordAccountingFailure(requestID, message string, usage bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	last := &a.accounting.Diagnostics
+	if usage {
+		last = &a.accounting.Usage
+	}
+	failure := accountingFailure{Count: 1, At: time.Now(), RequestID: requestID, Message: message}
+	if *last != nil {
+		failure.Count += (*last).Count
+	}
+	*last = &failure
 }
 
 type requestCaptureWriter struct {

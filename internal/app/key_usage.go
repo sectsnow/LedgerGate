@@ -15,6 +15,7 @@ type KeyUsageDay struct {
 	Requests     int64  `json:"requests"`
 	CostMicros   int64  `json:"cost_micros"`
 	UnknownCosts int64  `json:"unknown_costs"`
+	PartialCosts int64  `json:"partial_costs" gorm:"not null;default:0"`
 }
 type keyTraffic struct {
 	Active   int
@@ -36,8 +37,10 @@ func recordKeyUsage(tx *gorm.DB, log *RequestLog) error {
 	if log.CostStatus == "unknown" {
 		row.CostMicros = 0
 		row.UnknownCosts = 1
+	} else if log.CostStatus == "partial" {
+		row.PartialCosts = 1
 	}
-	return incrementSummary(tx, &row, "key_usage_days", []clause.Column{{Name: "key_id"}, {Name: "date"}}, []string{"requests", "cost_micros", "unknown_costs"})
+	return incrementSummary(tx, &row, "key_usage_days", []clause.Column{{Name: "key_id"}, {Name: "date"}}, []string{"requests", "cost_micros", "unknown_costs", "partial_costs"})
 }
 func (a *App) admitKeyRequest(c *gin.Context, key APIKey) bool {
 	a.keyTrafficMu.Lock()
@@ -106,21 +109,45 @@ func (a *App) releaseKeyRequest(id uint) {
 		row.Active = max(0, row.Active-1)
 	}
 }
+func keyPeriodUsage(db *gorm.DB, now time.Time) (map[uint][2]int64, error) {
+	date := usageDay(now)
+	today := date.Format("2006-01-02")
+	var rows []struct {
+		KeyID          uint
+		Daily, Monthly int64
+	}
+	if err := db.Model(&KeyUsageDay{}).Where("date >= ? AND date <= ?", today[:7]+"-01", today).
+		Select("key_id, SUM(CASE WHEN date = ? THEN cost_micros ELSE 0 END) AS daily, SUM(cost_micros) AS monthly", today).
+		Group("key_id").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	usage := make(map[uint][2]int64, len(rows))
+	for _, row := range rows {
+		usage[row.KeyID] = [2]int64{row.Daily, row.Monthly}
+	}
+	return usage, nil
+}
+
 func (a *App) populateKeyUsage(keys []APIKey, now time.Time) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	usage, err := keyPeriodUsage(a.DB, now)
+	if err != nil {
+		return err
+	}
+	date := usageDay(now)
+	day := date.AddDate(0, 0, 1)
+	month := time.Date(date.Year(), date.Month()+1, 1, 0, 0, 0, 0, day.Location())
+	a.keyTrafficMu.Lock()
+	defer a.keyTrafficMu.Unlock()
 	for i := range keys {
-		daily, monthly, err := keyUsage(a.DB, keys[i].ID, now)
-		if err != nil {
-			return err
-		}
-		keys[i].DailyUsedMicros, keys[i].MonthlyUsedMicros = daily, monthly
-		day := usageDay(now).AddDate(0, 0, 1)
-		month := time.Date(usageDay(now).Year(), usageDay(now).Month()+1, 1, 0, 0, 0, 0, day.Location())
+		cost := usage[keys[i].ID]
+		keys[i].DailyUsedMicros, keys[i].MonthlyUsedMicros = cost[0], cost[1]
 		keys[i].DailyResetAt, keys[i].MonthlyResetAt = &day, &month
-		a.keyTrafficMu.Lock()
 		if row := a.keyTraffic[keys[i].ID]; row != nil {
 			keys[i].ActiveRequests = row.Active
 		}
-		a.keyTrafficMu.Unlock()
 	}
 	return nil
 }

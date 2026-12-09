@@ -3,6 +3,8 @@ import { Activity, Coins, Receipt, Wallet } from "lucide-react";
 import type { AccountRow, AccountSummary, Data, RequestDay } from "./api";
 
 import { Stat, financialAmount } from "./WorkspaceStats";
+import { api } from "./api";
+import { costCoverageText } from "./qualityMetrics";
 
 function chartDomain(values: (number | null)[]): [number, number] {
   const known = values.filter((value): value is number => value !== null);
@@ -303,8 +305,29 @@ function BalanceOverview({
   );
 }
 
+type FinanceAccount = {
+  account_id: number; name: string; currency: string; balance: number | null;
+  forecast_samples: number; average_daily: number | null; projected_month: number | null;
+  remaining_days: number | null; depletion_date?: string; actual: number | null; actual_days: number;
+  attempts: number; known_costs: number; estimated_micros: number; first_attempt_date?: string; difference: number | null;
+};
+type FinanceReport = { start: string; end: string; days: number; summaries: AccountSummary[]; items: FinanceAccount[] };
+
 export function AccountFinance({ data }: { data: Data }) {
-  const summaries = data.overview.account_summaries || [];
+  const [days, setDays] = useState(7);
+  const [report, setReport] = useState<FinanceReport | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const summaries = report?.summaries ?? [];
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setError("");
+    api<FinanceReport>(`/account-finance?days=${days}`, "GET", undefined, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setReport(value); })
+      .catch(error => { if (!controller.signal.aborted) setError((error as Error).message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [days, data.overview]);
   const currencyId = React.useId();
   const [currency, setCurrency] = useState(()=>{try{return localStorage.getItem("ledgergate-finance-currency")||summaries[0]?.currency||"";}catch{return summaries[0]?.currency||"";}});
   const summary =
@@ -319,8 +342,11 @@ export function AccountFinance({ data }: { data: Data }) {
   const accounts = data.accounts.filter(
     (row) => row.account.currency.trim().toUpperCase() === unit,
   );
+  const rows = report?.items.filter(row => row.currency === unit) ?? [];
   return (
     <>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {!report ? loading && <p role="status">正在读取账户资产与消费…</p> : <>
       {summaries.length > 1 && (
         <div className="finance-currency">
           <label htmlFor={currencyId}>统计单位</label>
@@ -370,6 +396,22 @@ export function AccountFinance({ data }: { data: Data }) {
         />
       </div>
       {summary && <BalanceOverview summary={summary} accounts={accounts} />}
+      {rows.length > 0 && <>
+        <section className="panel account-finance-panel">
+          <div className="panel-heading"><div><h2>账户消费预测</h2><p>最近 7 个完整自然日，至少 3 天有上游消费数据才估算。</p></div></div>
+          <div className="table-scroll"><table><thead><tr><th>账户</th><th>余额</th><th>日均消费</th><th>预计月消费</th><th>剩余天数</th><th>预计耗尽日期</th></tr></thead><tbody>
+            {rows.map(row => <tr key={row.account_id}><td>{row.name}<small className="table-sub">有效样本 {row.forecast_samples}/7 天</small></td><td>{financialAmount(row.balance, row.currency)}</td><td>{financialAmount(row.average_daily, row.currency)}</td><td>{financialAmount(row.projected_month, row.currency)}</td><td>{row.remaining_days == null ? "—" : row.remaining_days.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}</td><td>{row.depletion_date ?? "—"}</td></tr>)}
+          </tbody></table></div>
+        </section>
+        <section className="panel account-finance-panel" aria-busy={loading}>
+          <div className="panel-heading"><div><h2>账户费用对账</h2><p>{report.start} 至 {report.end} · 北京时间完整自然日{loading && " · 正在读取…"}</p></div><div className="balance-period" role="group" aria-label="费用对账时段">{[7, 14, 30].map(option => <button type="button" key={option} aria-pressed={days === option} onClick={() => setDays(option)}>{option} 天</button>)}</div></div>
+          <div className="table-scroll"><table><thead><tr><th>账户</th><th>上游已采集消费</th><th>网关已知估算（美元）</th><th>差额（美元）</th></tr></thead><tbody>
+            {rows.map(row => <tr key={row.account_id}><td>{row.name}</td><td>{financialAmount(row.actual, row.currency)}<small className="table-sub">覆盖 {row.actual_days}/{report.days} 天</small></td><td>{financialAmount(row.known_costs ? row.estimated_micros / 1e6 : null, "USD")}<small className="table-sub">已核算 {row.known_costs}/{row.attempts} 次尝试{row.first_attempt_date && ` · 自 ${row.first_attempt_date}`}</small></td><td>{financialAmount(row.difference, "USD")}</td></tr>)}
+          </tbody></table></div>
+          <p className="quality-note">差额为美元账户完整采集的上游消费减去已知网关估算。上游消费也可能包含账户直连请求、模型测试或其他扣费。</p>
+        </section>
+      </>}
+      </>}
     </>
   );
 }
@@ -399,7 +441,7 @@ export function RequestActivity({
   const describe = (day: RequestDay) => {
     if (!day.requests) return `${day.date}：无汇总记录`;
     const cost = (day.cost_unknown_requests || 0) >= day.requests ? "费用无法估算" : `费用估算 $${((day.cost_micros || 0) / 1e6).toFixed(6)}`;
-    return `${day.date}：${day.requests.toLocaleString("zh-CN")} 次请求 · 输入 ${(day.input_tokens || 0).toLocaleString("zh-CN")} / 输出 ${(day.output_tokens || 0).toLocaleString("zh-CN")} Token · ${cost}${day.cost_unknown_requests ? ` · ${day.cost_unknown_requests} 次费用未知，未计入估算` : ""}`;
+    return `${day.date}：${day.requests.toLocaleString("zh-CN")} 次请求 · 输入 ${(day.input_tokens || 0).toLocaleString("zh-CN")} / 输出 ${(day.output_tokens || 0).toLocaleString("zh-CN")} Token · ${cost}${day.cost_unknown_requests || day.cost_partial_requests ? ` · ${costCoverageText(day.cost_unknown_requests, day.cost_partial_requests)}` : ""}`;
   };
   return (
     <section className="panel request-activity">

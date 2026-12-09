@@ -134,6 +134,16 @@ func dingtalkMarkdown(alert Alert, keyword bool) (string, string) {
 	case "channel_auto_disabled":
 		event = "渠道已自动停用"
 		body = strings.ReplaceAll(body, "  \n", "\n\n") + "\n\n当前状态：**已停用**"
+	case "gateway_budget_near":
+		event = "密钥接近预算"
+	case "gateway_budget_reached":
+		event = "密钥已达预算"
+	case "model_unavailable":
+		event = "模型暂无可用路由"
+	case "model_recovered":
+		event = "模型已恢复"
+	case "channel_recovered":
+		event = "渠道已恢复"
 	case "subscription_expiring":
 		event = "订阅到期提醒"
 		expires, err := time.Parse(time.RFC3339, strings.TrimPrefix(alert.Detail, "到期时间 "))

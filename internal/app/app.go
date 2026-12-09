@@ -53,6 +53,7 @@ type App struct {
 	envPassword    bool
 	runtimeMu      sync.RWMutex
 	backupMu       sync.Mutex
+	restoreMu      sync.Mutex
 	priceSyncMu    sync.Mutex
 	modelSyncMu    sync.Mutex
 	geoIPMu        sync.Mutex
@@ -73,6 +74,8 @@ type App struct {
 	nextRequestID        uint
 	modelTests           int
 	accountIcons         map[uint]*accountIconCache
+	accounting           accountingStatus
+	lastGroupSuccess     map[uint]time.Time
 }
 
 func Open(config Config) (*App, error) {
@@ -147,7 +150,7 @@ func open(config Config) (*App, error) {
 		return nil, err
 	}
 	keyUsageExisted := db.Migrator().HasColumn(&APIKey{}, "used_micros")
-	if err = db.AutoMigrate(&Account{}, &accountIconRecord{}, &Channel{}, &Group{}, &Route{}, &APIKey{}, &KeyUsageDay{}, &RequestSummary{}, &CollectionEvent{}, &Snapshot{}, &RequestLog{}, &RequestDetail{}, &RequestDay{}, &RequestHour{}, &Alert{}, &AlertState{}, &Session{}, &Setting{}, &widgetCredential{}, &channelCreation{}, &SyncTask{}, &NotificationChannel{}, &NotificationDelivery{}); err != nil {
+	if err = db.AutoMigrate(&Account{}, &accountIconRecord{}, &Channel{}, &Group{}, &Route{}, &APIKey{}, &KeyUsageDay{}, &RequestSummary{}, &CollectionEvent{}, &Snapshot{}, &RequestLog{}, &RequestDetail{}, &RequestDay{}, &RequestHour{}, &RequestAttemptHour{}, &Alert{}, &AlertState{}, &GatewayAlertState{}, &Session{}, &Setting{}, &widgetCredential{}, &channelCreation{}, &SyncTask{}, &NotificationChannel{}, &NotificationDelivery{}, &BackupSchedule{}); err != nil {
 		return nil, err
 	}
 	if !keyUsageExisted {
@@ -345,12 +348,12 @@ func (a *App) login(c *gin.Context) {
 
 func (a *App) createAdminSession(c *gin.Context) {
 	token := randomToken()
-	if err := a.DB.Create(&Session{Digest: digest(token), ExpiresAt: time.Now().Add(12 * time.Hour)}).Error; err != nil {
+	if err := a.DB.Create(&Session{Digest: digest(token), ExpiresAt: time.Now().Add(24 * time.Hour)}).Error; err != nil {
 		fail(c, 500, "会话保存失败")
 		return
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
-	c.SetCookie("ledgergate_session", token, 12*3600, "/", "", c.Request.TLS != nil, true)
+	c.SetCookie("ledgergate_session", token, 24*3600, "/", "", c.Request.TLS != nil, true)
 	c.JSON(200, gin.H{"ok": true})
 }
 
@@ -420,6 +423,12 @@ func (a *App) RunTasks(ctx context.Context) {
 	start(5*time.Second, a.deliverAlerts)
 	start(time.Minute, a.syncDueTasks)
 	start(time.Minute, a.syncGeoIPDatabase)
+	start(time.Minute, a.syncAutomaticBackup)
+	start(time.Minute, func(ctx context.Context) {
+		if err := a.checkGatewayAlerts(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			slog.Error("网关告警检查失败", "error", err)
+		}
+	})
 	start(time.Hour, func(ctx context.Context) {
 		if err := a.cleanupHistory(ctx, time.Now()); err != nil {
 			slog.Error("历史记录清理失败", "error", err)

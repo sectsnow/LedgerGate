@@ -1,6 +1,9 @@
 import { channelEnabled, type Data } from "./api.ts";
-export function dashboardIssues(data:Pick<Data,"accounts"|"channels"|"alerts">,now:number) {
+export function dashboardIssues(data:Pick<Data,"accounts"|"channels"|"alerts"> & Partial<Pick<Data,"overview">>,now:number) {
   const issues:{id:string;title:string;detail:string;page:string;tone:"danger"|"warning"}[]=[];
+  const accounting = data.overview?.accounting;
+  if (accounting?.usage) issues.push({ id:"accounting-usage", title:accounting.usage.message, detail:`本次运行 ${accounting.usage.count} 次 · 最近 ${accounting.usage.request_id}`, page:`requests?q=${encodeURIComponent(accounting.usage.request_id)}`, tone:"danger" });
+  if (accounting?.diagnostics) issues.push({ id:"accounting-diagnostics", title:accounting.diagnostics.message, detail:`本次运行 ${accounting.diagnostics.count} 次 · 最近 ${accounting.diagnostics.request_id}`, page:`requests?q=${encodeURIComponent(accounting.diagnostics.request_id)}`, tone:"warning" });
   for(const {account} of data.accounts) {
     if(!account.enabled)continue;
     const detail=account.status==="low" ? "余额低于已设置的门槛" : account.status==="error" ? "采集失败，请查看账户详情" : account.warnings?.trim() ? "部分项目采集异常" : "";

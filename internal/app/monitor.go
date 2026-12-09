@@ -548,6 +548,11 @@ func emitAlert(tx *gorm.DB, account Account, kind, title, detail string) error {
 			return err
 		}
 	}
+	alert := Alert{AccountID: account.ID, Kind: kind, Title: account.Name + " · " + title, Detail: detail}
+	return queueAlert(tx, setting, alert, cooling)
+}
+
+func queueAlert(tx *gorm.DB, setting Setting, alert Alert, cooling bool) error {
 	channels := []NotificationChannel{}
 	if err := tx.Where("enabled = ?", true).Order("id").Find(&channels).Error; err != nil {
 		return err
@@ -556,7 +561,7 @@ func emitAlert(tx *gorm.DB, account Account, kind, title, detail string) error {
 	for _, channel := range channels {
 		filter := setting
 		filter.NotificationEvents, filter.NotificationAccounts = channel.Events, channel.Accounts
-		if notificationAllowed(filter, account, kind, detail) {
+		if notificationAllowed(filter, Account{ID: alert.AccountID}, alert.Kind, alert.Detail) {
 			recipients = append(recipients, channel)
 		}
 	}
@@ -567,7 +572,7 @@ func emitAlert(tx *gorm.DB, account Account, kind, title, detail string) error {
 			delivery = "cooldown"
 		}
 	}
-	alert := Alert{AccountID: account.ID, Kind: kind, Title: account.Name + " · " + title, Detail: detail, Delivery: delivery, NextRetryAt: time.Now()}
+	alert.Delivery, alert.NextRetryAt = delivery, time.Now()
 	if err := tx.Create(&alert).Error; err != nil {
 		return err
 	}

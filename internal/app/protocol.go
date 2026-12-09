@@ -17,7 +17,12 @@ func (channel Channel) supportedProtocols() []string {
 	return nil
 }
 
-func (channel Channel) prepareRequest(body object, incoming string) (object, string, error) {
+type preparedProtocol struct {
+	body object
+	err  error
+}
+
+func (channel Channel) prepareRequest(body object, incoming string, prepared map[string]preparedProtocol) (object, string, error) {
 	protocols := channel.supportedProtocols()
 	for _, protocol := range protocols {
 		if protocol == incoming {
@@ -26,23 +31,27 @@ func (channel Channel) prepareRequest(body object, incoming string) (object, str
 	}
 	err := errors.New("渠道未配置可用协议")
 	for _, protocol := range protocols {
-		converted, convertErr := convertRequest(body, incoming, protocol)
-		if convertErr == nil {
-			return converted, protocol, nil
+		conversion, exists := prepared[protocol]
+		if !exists {
+			conversion.body, conversion.err = convertRequest(body, incoming, protocol)
+			prepared[protocol] = conversion
 		}
-		err = convertErr
+		if conversion.err == nil {
+			return conversion.body, protocol, nil
+		}
+		err = conversion.err
 	}
 	return nil, "", err
 }
 
-func compatibleCandidates(items []candidate, body object, protocol string) ([]candidate, error) {
+func compatibleCandidates(items []candidate, body object, protocol string, prepared map[string]preparedProtocol) ([]candidate, error) {
 	result := make([]candidate, 0, len(items))
 	checked := map[uint]error{}
 	var firstError error
 	for _, item := range items {
 		err, exists := checked[item.Channel.ID]
 		if !exists {
-			_, _, err = item.Channel.prepareRequest(body, protocol)
+			_, _, err = item.Channel.prepareRequest(body, protocol, prepared)
 			checked[item.Channel.ID] = err
 		}
 		if err == nil {
@@ -728,10 +737,10 @@ func usageOf(value object, protocol string) (int64, int64) {
 
 func parseCompletion(body object, protocol string) (completion, error) {
 	result := completion{ID: str(body["id"])}
+	result.applyUsage(body, protocol)
 	if err := validateCompletion(body, protocol); err != nil {
 		return result, err
 	}
-	result.applyUsage(body, protocol)
 	result.captureEnd(body, protocol)
 	if body["error"] != nil {
 		return result, errors.New("上游返回错误响应")

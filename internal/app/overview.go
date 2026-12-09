@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"time"
@@ -68,19 +69,20 @@ func sumKnown(total *float64, value float64) *float64 {
 	return &value
 }
 
-func (a *App) accountOverview(now time.Time) ([]AccountSummary, error) {
-	const historyDays = 30
-	today := usageDay(now)
-	start := today.AddDate(0, 0, 1-historyDays)
-	accounts := []Account{}
-	rows := []struct {
-		AccountID uint
-		Date      string
-		Balance   *float64
-		TodayUsed *float64
-		TodayDate string
-	}{}
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
+type accountDaySnapshot struct {
+	AccountID uint
+	Date      string
+	Balance   *float64
+	TodayUsed *float64
+	TodayDate string
+}
+
+func loadAccountOverview(db *gorm.DB, start, now time.Time) (accounts []Account, rows []accountDaySnapshot, err error) {
+	if start.IsZero() {
+		err = db.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at").Order("id").Find(&accounts).Error
+		return
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at").Order("id").Find(&accounts).Error; err != nil {
 			return err
 		}
@@ -107,9 +109,28 @@ func (a *App) accountOverview(now time.Time) ([]AccountSummary, error) {
 			FROM ranked WHERE position = 1 ORDER BY date, account_id
 		`, start, now).Scan(&rows).Error
 	})
+	return
+}
+
+func (a *App) accountOverview(now time.Time) ([]AccountSummary, error) {
+	return a.accountSummary(context.Background(), now, 30)
+}
+
+func (a *App) accountSummary(ctx context.Context, now time.Time, days int) ([]AccountSummary, error) {
+	today := usageDay(now)
+	var start time.Time
+	if days > 0 {
+		start = today.AddDate(0, 0, 1-days)
+	}
+	accounts, rows, err := loadAccountOverview(a.DB.WithContext(ctx), start, now)
 	if err != nil {
 		return nil, err
 	}
+	return summarizeAccounts(accounts, rows, today, days), nil
+}
+
+func summarizeAccounts(accounts []Account, rows []accountDaySnapshot, today time.Time, historyDays int) []AccountSummary {
+	start := today.AddDate(0, 0, 1-historyDays)
 	groups := map[string]*AccountSummary{}
 	accountGroups := map[uint]*AccountSummary{}
 	dateIndexes := map[string]int{}
@@ -183,5 +204,5 @@ func (a *App) accountOverview(now time.Time) ([]AccountSummary, error) {
 		}
 		return result[i].Currency < result[j].Currency
 	})
-	return result, nil
+	return result
 }

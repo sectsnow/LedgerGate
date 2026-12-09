@@ -25,6 +25,16 @@ type PointerDrag = Drag & {
   moved: boolean;
 };
 
+export function saveRouteOrder(group: Group, routes: Route[]) {
+  const routeIDs = routes.map(route => route.id);
+  if (routeIDs.some(id => id === undefined)) throw new Error("排序前请先保存路由。");
+  return api(`/groups/${group.id}/order`, "PATCH", {
+    strategy: group.strategy,
+    route_ids: routeIDs,
+    expected_routes: group.routes.map(({ id, priority, weight }) => ({ id, priority, weight })),
+  });
+}
+
 export default function useRouteOrder(refresh: () => Promise<void>) {
   const pointer = useRef<PointerDrag | null>(null);
   const saving = useRef(false);
@@ -46,11 +56,7 @@ export default function useRouteOrder(refresh: () => Promise<void>) {
     setSavingGroup(group.id);
     setMessage(null);
     try {
-      await Promise.all([api(`/groups/${group.id}/order`, "PATCH", {
-        strategy: group.strategy,
-        route_ids: routes.map((route) => route.id),
-        expected_routes: group.routes.map(({ id, priority, weight }) => ({ id, priority, weight })),
-      }), settled]);
+      await Promise.all([saveRouteOrder(group, routes), settled]);
       try {
         await refresh();
         setMessage({ groupID: group.id, error: false, text: "顺序已保存" });

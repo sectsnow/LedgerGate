@@ -44,6 +44,7 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
   const tooltipWidth = Math.min(220, width - 16);
   const tooltipLeft = Math.max(8, Math.min(anchorX + 12 + tooltipWidth > width - 8 ? anchorX - tooltipWidth - 12 : anchorX + 12, width - tooltipWidth - 8));
   const unknownCosts = points.reduce((sum, point) => sum + (point.cost_unknown_requests ?? 0), 0);
+  const partialCosts = points.reduce((sum, point) => sum + (point.cost_partial_requests ?? 0), 0);
   function select(index: number, reveal = false) {
     if (!points.length) return;
     index = Math.max(0, Math.min(points.length - 1, index));
@@ -113,8 +114,9 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
           return <div key={item.key} className="balance-tooltip-row"><span style={{ color: item.color }}>{item.label}</span><b>{value === null ? metric === "cost" ? "费用未知" : "未提供" : `${requestTrendFormat(metric, value)}${metric === "requests" ? " 次" : ""}`}</b></div>;
         })}
         {metric === "cost" && !!active.cost_unknown_requests && <small>{active.cost_unknown_requests.toLocaleString("zh-CN")} 次费用未知，未计入估算</small>}
+        {metric === "cost" && !!active.cost_partial_requests && <small>{active.cost_partial_requests.toLocaleString("zh-CN")} 次仅计入已知费用</small>}
       </div>}
     </div>
-    <p className="request-trend-note">{metric === "requests" ? "失败／取消计入总请求，两条曲线不叠加。" : metric === "tokens" ? "按网关记录的输入、输出 Token 汇总。" : `按美元估算，以上游实际结算为准。${unknownCosts ? `${unknownCosts.toLocaleString("zh-CN")} 次费用未知，未计入估算；全部未知的时段留空。` : ""}`}</p>
+    <p className="request-trend-note">{metric === "requests" ? "失败／取消计入总请求，两条曲线不叠加。" : metric === "tokens" ? "按网关记录的输入、输出 Token 汇总。" : `按美元估算，以上游实际结算为准。${unknownCosts ? `${unknownCosts.toLocaleString("zh-CN")} 次费用未知，全部未知的时段留空。` : ""}${partialCosts ? `${partialCosts.toLocaleString("zh-CN")} 次仅计入已知费用。` : ""}`}</p>
   </div>;
 }

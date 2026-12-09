@@ -7,6 +7,7 @@ export type RequestTrendPoint = {
   output_tokens?: number;
   cost_micros?: number;
   cost_unknown_requests?: number;
+  cost_partial_requests?: number;
 };
 export type RequestTrendMetric = "requests" | "tokens" | "cost";
 type TrendKey = "requests" | "errors" | "input_tokens" | "output_tokens" | "cost_micros";

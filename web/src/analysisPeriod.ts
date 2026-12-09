@@ -15,7 +15,12 @@ export function analysisSelection(overview:Overview,period:AnalysisPeriod,now:nu
   const today=new Date(now+8*3600000).toISOString().slice(0,10);
   const lastDate=activity.at(-1)?.date||today;
   const days=typeof period==="object" ? activity.filter(day=>day.date>=period.start && day.date<=period.end) : activity.slice(period==="today" ? -1 : -period);
-  const totals=period===1 ? overview : days.reduce((sum,day)=>({requests:sum.requests+day.requests,errors:sum.errors+day.errors,input_tokens:sum.input_tokens+day.input_tokens,output_tokens:sum.output_tokens+day.output_tokens,cost_micros:sum.cost_micros+day.cost_micros,cost_unknown_requests:sum.cost_unknown_requests+day.cost_unknown_requests}),{requests:0,errors:0,input_tokens:0,output_tokens:0,cost_micros:0,cost_unknown_requests:0});
+  const totals = period === 1 ? overview : days.reduce((sum, day) => ({
+    requests: sum.requests + day.requests, errors: sum.errors + day.errors,
+    input_tokens: sum.input_tokens + day.input_tokens, output_tokens: sum.output_tokens + day.output_tokens,
+    cost_micros: sum.cost_micros + day.cost_micros, cost_unknown_requests: sum.cost_unknown_requests + day.cost_unknown_requests,
+    cost_partial_requests: sum.cost_partial_requests + (day.cost_partial_requests ?? 0),
+  }), {requests:0,errors:0,input_tokens:0,output_tokens:0,cost_micros:0,cost_unknown_requests:0,cost_partial_requests:0});
   const hours=Array.from({length:24},(_,i)=>Math.floor(now/3600000)*3600-(23-i)*3600).filter(hour=>period!=="today" || hour>=Date.parse(`${lastDate}T00:00:00+08:00`)/1000);
   const points=period===1 || period==="today" ? hours.map(hour=>({...overview.series?.find(row=>row.hour===hour)??{requests:0,errors:0,input_tokens:0,output_tokens:0,cost_micros:0,cost_unknown_requests:0},label:new Date(hour*1000).toLocaleTimeString("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",hour12:false}),title:new Date(hour*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})})) : days.map(day=>({...day,label:day.date.slice(5).replace("-","/"),title:day.date}));
   const start=typeof period==="object" ? period.start : days[0]?.date||lastDate;

@@ -35,6 +35,7 @@ export type Trend = {
   output_tokens: number;
   cost_micros: number;
   cost_unknown_requests: number;
+  cost_partial_requests?: number;
 };
 
 export type Period = {
@@ -56,6 +57,8 @@ export type Period = {
   insights?: AdvancedReport | null;
   cost_micros: number;
   cost_unknown_requests: number;
+  cost_partial_requests?: number;
+  cost_partial_micros?: number;
   trend?: Trend[];
   models: Rank[];
   channels: Rank[];
@@ -63,7 +66,7 @@ export type Period = {
 
 export function periodMetrics(period: Period) {
   const ratio = (value: number | null | undefined, total: number | null | undefined) => value != null && total != null && Number.isFinite(value) && Number.isFinite(total) && total > 0 && value >= 0 && value <= total ? value / total * 100 : null;
-  const knownCosts = period.requests - period.cost_unknown_requests;
+  const knownCosts = period.requests - period.cost_unknown_requests - (period.cost_partial_requests ?? 0);
   return {
     uncachedInput: (period.cache_sample_requests ?? 0) > 0 && period.cache_sample_input_tokens != null && period.cache_sample_read_tokens != null && period.cache_sample_input_tokens >= period.cache_sample_read_tokens ? period.cache_sample_input_tokens - period.cache_sample_read_tokens : null,
     cacheHitRate: ratio(period.cache_sample_read_tokens, period.cache_sample_input_tokens),
@@ -73,7 +76,7 @@ export function periodMetrics(period: Period) {
     firstSuccessRate: ratio(period.quality?.first_attempt_successes, period.quality?.observed_requests),
     qualityCoverage: ratio(period.quality?.observed_requests, period.requests),
     costCoverage: ratio(knownCosts, period.requests),
-    averageCost: knownCosts > 0 && knownCosts <= period.requests ? period.cost_micros / knownCosts / 1_000_000 : null,
+    averageCost: knownCosts > 0 && knownCosts <= period.requests ? Math.max(0, period.cost_micros - (period.cost_partial_micros ?? 0)) / knownCosts / 1_000_000 : null,
   };
 }
 

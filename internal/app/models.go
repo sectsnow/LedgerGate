@@ -209,6 +209,8 @@ type RequestDay struct {
 	CacheWriteSampleRequests int64  `json:"cache_write_sample_requests" gorm:"not null;default:0"`
 	CostMicros               int64  `json:"cost_micros"`
 	CostUnknownRequests      int64  `json:"cost_unknown_requests"`
+	CostPartialRequests      int64  `json:"cost_partial_requests" gorm:"not null;default:0"`
+	CostPartialMicros        int64  `json:"cost_partial_micros" gorm:"not null;default:0"`
 }
 
 type RequestHour struct {
@@ -232,6 +234,8 @@ type RequestHour struct {
 	CacheWriteSampleRequests int64 `gorm:"not null;default:0"`
 	CostMicros               int64
 	CostUnknownRequests      int64
+	CostPartialRequests      int64 `gorm:"not null;default:0"`
+	CostPartialMicros        int64 `gorm:"not null;default:0"`
 	DurationMS               int64
 	FirstTokenMS             int64
 	FirstTokenCount          int64

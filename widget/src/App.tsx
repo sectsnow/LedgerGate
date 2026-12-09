@@ -293,7 +293,7 @@ export default function App() {
           <div className="hero"><span>Token 总量</span><strong>{input != null && output != null ? count(input + output) : "—"}</strong><small>{input != null && output != null ? `输入 ${count(input)}  ·  输出 ${count(output)}` : "等待读取用量"}</small></div>
           <div className="quick-stats"><div><span>请求</span><strong>{requests != null ? count(requests) : "—"}</strong></div><div><span>错误</span><strong>{period ? count(period.errors) : "—"}</strong></div><div><span>费用估算</span><strong>{estimatedCost}</strong></div></div>
           {metrics && <div className="quick-stats"><div title="仅代表有效缓存样本；覆盖率见下方分析区。"><span>缓存命中率</span><strong>{percentage(metrics.cacheHitRate)}</strong></div><div title="仅代表有尝试统计的请求；覆盖率见下方分析区。"><span>首次成功率</span><strong>{percentage(metrics.firstSuccessRate)}</strong></div><div><span>费用覆盖率</span><strong>{percentage(metrics.costCoverage)}</strong></div></div>}
-          {period && <p className="detail-line">缓存读取 {count(period.cache_read_tokens)} · 写入 {count(period.cache_write_tokens)}{period.cost_unknown_requests > 0 && ` · ${count(period.cost_unknown_requests)} 次费用未知`}</p>}
+          {period && <p className="detail-line">缓存读取 {count(period.cache_read_tokens)} · 写入 {count(period.cache_write_tokens)}{period.cost_unknown_requests > 0 && ` · ${count(period.cost_unknown_requests)} 次费用未知`}{!!period.cost_partial_requests && ` · ${count(period.cost_partial_requests)} 次仅计入已知费用`}</p>}
           {period && period.retention_days < days && <p className="notice">请求汇总保留 {period.retention_days} 天，当前周期可能不完整。</p>}
           {legacy && <p className="notice">当前服务仅支持今日概览，升级 LedgerGate 后可查看周期汇总和排行。</p>}
         </OverviewSection>}
@@ -316,7 +316,7 @@ export default function App() {
             <div><span>输出 Token</span><strong>{count(period.output_tokens)}</strong></div>
             <div><span>平均 Token / 请求</span><strong>{averageTokens != null ? count(averageTokens) : "—"}</strong></div>
             <div><span>错误率</span><strong>{errorRate}</strong></div>
-            <div><span>费用未知</span><strong>{count(period.cost_unknown_requests)} 次</strong></div>
+            <div><span>费用核算</span><strong>{count(period.cost_unknown_requests)} 次未知{period.cost_partial_requests ? ` · ${count(period.cost_partial_requests)} 次部分` : ""}</strong></div>
             <div><span>费用估算</span><strong>{estimatedCost}</strong></div>
           </div> : <p className="empty">{legacy ? "升级服务后可查看用量分析" : "等待读取统计"}</p>}
           {period && <UsageInsights period={period} collapsed={reading.collapsed} onCollapse={collapseSection} openDashboard={openDashboard} />}

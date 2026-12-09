@@ -239,6 +239,7 @@ type requestRate struct {
 	Group      string
 	Stale      bool
 	Linked     bool
+	Currency   string
 }
 
 func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, protocol string) requestRate {
@@ -248,11 +249,15 @@ func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, 
 	if !result.Linked {
 		return result
 	}
-	var account Account
-	if a.DB.Select("name", "rates", "status", "warnings").First(&account, *channel.AccountID).Error != nil {
-		return result
+	account := channel.Account
+	if account == nil {
+		account = &Account{}
+		if a.DB.Select("name", "rates", "status", "warnings", "currency").First(account, *channel.AccountID).Error != nil {
+			return result
+		}
 	}
 	log.AccountName = account.Name
+	result.Currency = account.Currency
 	result.Stale = account.Status == "error" || strings.Contains(account.Warnings, "倍率采集失败")
 	rate, exists := readRateSnapshot(account.Rates).Channels[channel.ID]
 	if exists && rate.Identity == channelRateIdentity(channel) {
@@ -280,6 +285,7 @@ type requestCostDetail struct {
 	RatesIncludeMultiplier bool       `json:"rates_include_multiplier"`
 	MultiplierStale        bool       `json:"multiplier_stale"`
 	RateGroup              string     `json:"rate_group"`
+	AttemptCostMicros      *int64     `json:"attempt_cost_micros,omitempty"`
 }
 
 func (result completion) recordLogUsage(log *RequestLog) {
@@ -341,6 +347,9 @@ func (a *App) recordRequestCost(log *RequestLog, result completion, group Group,
 		}
 	}
 	log.CostDetail = detail
+	if log.CostStatus == "estimated" {
+		detail.AttemptCostMicros = intPointer(log.CostMicros)
+	}
 }
 
 func roundedRequestCost(total *big.Int, divisor int64, multiplier *float64) int64 {

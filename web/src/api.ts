@@ -291,7 +291,7 @@ export type RequestDetail = {
     response_body: string;
     request_truncated: boolean;
     response_truncated: boolean;
-    attempts: { channel_id: number; channel_name: string; model: string; protocol: string; started_at: string; duration_ms: number; status: number; error: string; reason?: string; upstream_status?: number; upstream_request_id?: string; finish_reason?: string; incomplete_reason?: string }[];
+    attempts: { channel_id: number; channel_name: string; model: string; protocol: string; started_at: string; duration_ms: number; status: number; error: string; reason?: string; upstream_status?: number; upstream_request_id?: string; finish_reason?: string; incomplete_reason?: string; upstream_error_kind?: string; upstream_error_code?: string; cost_micros?: number; first_token_ms?: number }[];
   };
 };
 export type Alert = {
@@ -341,6 +341,7 @@ export type RequestCostDetail = {
   note: string;
   tier: string;
   base_cost_micros: number;
+  attempt_cost_micros?: number;
   multiplier: number | null;
   multiplier_applied: boolean;
   rates_include_multiplier: boolean;
@@ -443,10 +444,14 @@ export type Overview = {
   output_tokens: number;
   cost_micros: number;
   cost_unknown_requests: number;
+  cost_partial_requests?: number;
+  cost_partial_micros?: number;
+  accounting?: { usage?: AccountingFailure; diagnostics?: AccountingFailure };
   account_summaries: AccountSummary[];
   activity: RequestDay[];
-  series?: ({ hour: number; requests: number } & Partial<Pick<RequestDay, "errors" | "input_tokens" | "output_tokens" | "cost_micros" | "cost_unknown_requests">>)[];
+  series?: ({ hour: number; requests: number } & Partial<Pick<RequestDay, "errors" | "input_tokens" | "output_tokens" | "cost_micros" | "cost_unknown_requests" | "cost_partial_requests">>)[];
 };
+type AccountingFailure = { count: number; at: string; request_id: string; message: string };
 export type RequestDay = {
   date: string;
   requests: number;
@@ -458,6 +463,24 @@ export type RequestDay = {
   cache_write_1h_tokens: number;
   cost_micros: number;
   cost_unknown_requests: number;
+  cost_partial_requests?: number;
+  cost_partial_micros?: number;
+};
+export type AttemptQuality = {
+  channel_id: number;
+  name: string;
+  upstream_model: string;
+  attempts: number;
+  successes: number;
+  failures: number;
+  cancelled: number;
+  average_first_token_ms: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_input_tokens: number;
+  cache_read_tokens: number;
+  known_costs: number;
+  cost_micros: number;
 };
 export type BackendBuild = {
   version: string;

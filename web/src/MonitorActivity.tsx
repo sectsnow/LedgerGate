@@ -4,7 +4,7 @@ import { api, type AccountRow, type ActivityPage, type Alert, type AlertPage, ty
 import "./monitor-activity.css";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
-const kinds: Record<string, string> = { monitor_error: "账户采集异常", recovered: "账户采集恢复", monitor_warning: "部分采集异常", monitor_warning_recovered: "扩展采集恢复", low_balance: "余额偏低", rates_changed: "倍率变动", announcement: "公告更新", channel_auto_disabled: "渠道自动停用", subscription_expiring: "订阅到期", subscription_daily: "订阅日余量", subscription_weekly: "订阅周余量", subscription_monthly: "订阅月余量" };
+const kinds: Record<string, string> = { monitor_error: "账户采集异常", recovered: "账户采集恢复", monitor_warning: "部分采集异常", monitor_warning_recovered: "扩展采集恢复", low_balance: "余额偏低", rates_changed: "倍率变动", announcement: "公告更新", channel_auto_disabled: "渠道自动停用", subscription_expiring: "订阅到期", subscription_daily: "订阅日余量", subscription_weekly: "订阅周余量", subscription_monthly: "订阅月余量", gateway_budget_near: "密钥接近预算", gateway_budget_reached: "密钥已达预算", model_unavailable: "模型暂无可用路由", model_recovered: "模型恢复", channel_recovered: "渠道恢复" };
 const eventIcons: Record<string, typeof Bell> = {
   monitor_error: CircleAlert, monitor_warning: CircleAlert, recovered: CircleCheck, monitor_warning_recovered: CircleCheck,
   low_balance: Wallet, rates_changed: ArrowUpDown, announcement: Megaphone, channel_auto_disabled: CirclePause,

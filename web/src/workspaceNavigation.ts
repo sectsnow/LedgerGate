@@ -10,16 +10,16 @@ export function workspacePage(raw: string) {
   return valid ? route+(query ? `?${query}` : "") : "overview";
 }
 
-export const workspacePaths = {accounts:"/accounts",channels:"/channels",groups:"/groups",keys:"/keys",requests:"/requests",alerts:"/alerts?page=1&page_size=5",settings:"/settings",overview:"/overview",build:"/version"} as const;
+export const workspacePaths = {accounts:"/accounts",channels:"/channels",groups:"/groups",keys:"/keys",requests:"/requests",alerts:"/alerts?page=1&page_size=5",settings:"/settings",dashboard:"/overview?scope=dashboard",overview:"/overview?scope=analytics",build:"/version"} as const;
 export type WorkspaceResource = keyof typeof workspacePaths;
 export function workspaceResources(page: string): WorkspaceResource[] {
   const route=workspacePage(page).split("?")[0];
   const root=route.split("/")[0];
   const resources: Record<string,WorkspaceResource[]> = {
-    overview:["accounts","channels","overview","requests","alerts"],
+    overview:["accounts","channels","dashboard","requests","alerts"],
     analytics:route.endsWith("/detail") ? [] : ["overview",...(route==="analytics/cost" ? ["accounts" as const] : [])],
     accounts:["accounts","channels","groups"],channels:["accounts","channels","groups"],models:["accounts","channels","groups"],
-    "model-tests":["accounts","channels","groups"],keys:["keys","groups"],requests:["channels"],monitor:["accounts"],
+    "model-tests":["accounts","channels","groups"],keys:["keys","groups","channels"],requests:["channels"],monitor:["accounts"],
     settings:route==="settings/notifications" ? ["accounts"] : [],
   };
   return ["settings","build",...(resources[root]??[])];

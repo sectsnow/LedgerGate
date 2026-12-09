@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/render"
+	"gorm.io/gorm"
 )
 
 type candidate struct {
@@ -23,24 +24,32 @@ type candidate struct {
 	Channel Channel
 }
 
-func (a *App) availableChannels() map[uint]Channel {
-	channels := []Channel{}
-	accounts := []Account{}
-	enabledChannels(a.DB).Find(&channels)
-	a.DB.Find(&accounts)
-	blocked := map[uint]bool{}
-	for _, account := range accounts {
-		fresh := account.CheckedAt != nil && time.Since(*account.CheckedAt) < time.Duration(account.IntervalSeconds*2)*time.Second
-		blocked[account.ID] = account.BlockEmpty && fresh && (account.Status == "ok" || account.Status == "low") && account.Balance != nil && *account.Balance <= 0
+func availableChannels(db *gorm.DB) (map[uint]Channel, error) {
+	channels, err := loadEnabledChannels(db)
+	if err != nil {
+		return nil, err
 	}
-	byID := map[uint]Channel{}
+	byID := make(map[uint]Channel, len(channels))
 	for _, channel := range channels {
-		if channel.AccountID != nil && blocked[*channel.AccountID] {
-			continue
+		if !blockedOnBalance(channel.Account, time.Now()) {
+			byID[channel.ID] = channel
 		}
-		byID[channel.ID] = channel
 	}
-	return byID
+	return byID, nil
+}
+
+func loadEnabledChannels(db *gorm.DB) ([]Channel, error) {
+	channels := []Channel{}
+	err := enabledChannels(db).Select("id", "name", "account_id", "upstream_key_id", "api_key", "base_url", "protocol", "protocols", "use_proxy", "timeout_seconds", "cooldown_seconds").
+		Preload("Account", func(db *gorm.DB) *gorm.DB {
+			return db.Select("id", "name", "rates", "status", "warnings", "currency", "checked_at", "interval_seconds", "block_empty", "balance")
+		}).Find(&channels).Error
+	return channels, err
+}
+
+func blockedOnBalance(account *Account, now time.Time) bool {
+	return account != nil && account.BlockEmpty && account.CheckedAt != nil && now.Sub(*account.CheckedAt) < time.Duration(account.IntervalSeconds*2)*time.Second &&
+		(account.Status == "ok" || account.Status == "low") && account.Balance != nil && *account.Balance <= 0
 }
 
 func groupCandidates(group Group, channels map[uint]Channel) []candidate {
@@ -57,7 +66,20 @@ func groupCandidates(group Group, channels map[uint]Channel) []candidate {
 }
 
 func (a *App) candidates(group Group) []candidate {
-	return groupCandidates(group, a.availableChannels())
+	items, _ := loadGroupCandidates(a.DB, group)
+	return items
+}
+
+func loadGroupCandidates(db *gorm.DB, group Group) ([]candidate, error) {
+	ids := make([]uint, 0, len(group.Routes))
+	for _, route := range group.Routes {
+		ids = append(ids, route.ChannelID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	channels, err := availableChannels(db.Where("channels.id IN ?", ids))
+	return groupCandidates(group, channels), err
 }
 
 func (a *App) pick(candidates []candidate, strategy string, excluded map[uint]bool) (candidate, bool) {
@@ -141,14 +163,18 @@ func (a *App) listModels(c *gin.Context) {
 	models := []any{}
 	allowed, _ := c.Get("allowed_models")
 	allowedModels, _ := allowed.([]string)
-	channels := a.availableChannels()
+	channels, err := availableChannels(a.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		fail(c, 500, "读取可用渠道失败")
+		return
+	}
 	for _, group := range groups {
 		if len(allowedModels) > 0 && !slices.Contains(allowedModels, group.Name) {
 			continue
 		}
 		candidates := groupCandidates(group, channels)
 		if gemini {
-			candidates, _ = compatibleCandidates(candidates, object{}, "gemini")
+			candidates, _ = compatibleCandidates(candidates, object{}, "gemini", map[string]preparedProtocol{})
 		}
 		if len(candidates) == 0 {
 			continue
@@ -187,16 +213,22 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	timings := requestTimings{Started: started}
 	requestID := "req_" + randomToken()[:20]
 	c.Header("X-Request-ID", requestID)
-	log := RequestLog{RequestID: requestID, KeyID: c.GetUint("key_id"), KeyName: c.GetString("key_name"), Protocol: protocol, Status: 502, CreatedAt: started, StartedAt: &started, MetricsVersion: 2, CostStatus: "unknown"}
+	log := RequestLog{RequestID: requestID, KeyID: c.GetUint("key_id"), KeyName: c.GetString("key_name"), Protocol: protocol, Status: 502, CreatedAt: started, StartedAt: &started, MetricsVersion: 3, CostStatus: "unknown"}
 	log.ClientIP = requestClientIP(c)
 	trace := a.beginRequestTrace(&log)
 	c.Set("request_trace", trace)
 	responseWriter := &requestCaptureWriter{ResponseWriter: c.Writer, trace: trace, ctx: c.Request.Context()}
 	c.Writer = responseWriter
+	var successGroup Group
+	var successItem candidate
+	var channelRecovered bool
 	defer func() {
 		log.RetryAt = nil
 		timings.apply(&log)
 		a.finishRequestTrace(trace, &log)
+		if successGroup.ID != 0 {
+			a.noteGatewaySuccess(successGroup, successItem, channelRecovered)
+		}
 	}()
 	raw, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -244,12 +276,18 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	log.ReasoningEffort = reasoningEffort(body)
 	trace.setRequest(log, body)
 	var group Group
-	if a.DB.Preload("Routes").Where("name = ?", log.Model).First(&group).Error != nil {
-		log.Status, log.Error = 404, "模型路由不存在"
+	db := a.DB.WithContext(requestCtx)
+	if err := db.Preload("Routes").Where("name = ?", log.Model).First(&group).Error; err != nil {
+		log.Status, log.Error = 503, "读取模型路由失败"
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Status, log.Error = 404, "模型路由不存在"
+		}
 		fail(c, log.Status, log.Error)
 		return
 	}
 	var candidates []candidate
+	prepared := map[string]preparedProtocol{}
+	reloadGroup := false
 	excludedRoutes, excludedChannels := map[uint]bool{}, map[uint]bool{}
 	blockedChannels := map[uint]bool{}
 	memberAttempts := map[uint]int{}
@@ -305,20 +343,35 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			log.Error += "已达到上游尝试次数上限"
 			break
 		}
-		if err := a.DB.WithContext(requestCtx).Preload("Routes").First(&group, group.ID).Error; err != nil {
-			if c.Request.Context().Err() != nil {
-				log.Status, log.Error = 499, "客户端已断开"
+		if reloadGroup {
+			groupID := group.ID
+			group = Group{}
+			if err := db.Preload("Routes").First(&group, groupID).Error; err != nil {
+				if c.Request.Context().Err() != nil {
+					log.Status, log.Error = 499, "客户端已断开"
+					return
+				}
+				if requestCtx.Err() != nil {
+					log.Status, log.Error = 504, "请求已达到总时间上限"
+					break
+				}
+				log.Status, log.Error = 503, "读取模型路由失败"
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					log.Status, log.Error = 404, "模型路由已不存在"
+				}
+				fail(c, log.Status, log.Error)
 				return
 			}
-			if requestCtx.Err() != nil {
-				log.Status, log.Error = 504, "请求已达到总时间上限"
-				break
-			}
-			log.Status, log.Error = 404, "模型路由已不存在或无法读取"
-			fail(c, log.Status, log.Error)
-			return
 		}
-		candidates = a.candidates(group)
+		reloadGroup = true
+		candidates, err = loadGroupCandidates(db, group)
+		if err != nil {
+			if requestCtx.Err() != nil {
+				continue
+			}
+			log.Status, log.Error = 503, "读取可用渠道失败"
+			break
+		}
 		if protocol == "responses" && (body["previous_response_id"] != nil || body["conversation"] != nil) {
 			// shortcut: 有状态续接限定单一渠道，多渠道续接需持久化响应归属。
 			channels := map[uint]bool{}
@@ -331,7 +384,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 				return
 			}
 		}
-		compatible, compatibilityError := compatibleCandidates(candidates, body, protocol)
+		compatible, compatibilityError := compatibleCandidates(candidates, body, protocol, prepared)
 		if len(compatible) == 0 && compatibilityError != nil {
 			log.Status, log.Error = 400, "所有可选成员均无法处理本次请求："+compatibilityError.Error()
 			fail(c, log.Status, log.Error)
@@ -390,10 +443,14 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		// 前一次上游等待期间可能停用了渠道或暂停了账户，故障切换前重新核对状态。
 		var current Channel
-		if enabledChannels(a.DB.WithContext(c.Request.Context())).Select("id").First(&current, item.Channel.ID).Error != nil {
-			continue
+		if err := enabledChannels(db).Select("id").First(&current, item.Channel.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) || requestCtx.Err() != nil {
+				continue
+			}
+			log.Status, log.Error = 503, "复核渠道启用状态失败"
+			break
 		}
-		converted, upstreamProtocol, err := item.Channel.prepareRequest(body, protocol)
+		converted, upstreamProtocol, err := item.Channel.prepareRequest(body, protocol, prepared)
 		if err != nil {
 			log.Status, log.Error = 400, err.Error()
 			if group.Strategy == "priority" {
@@ -471,10 +528,16 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		log.RetryAt = nil
 		log.FinishReason, log.IncompleteReason = "", ""
+		log.CostMicros, log.CostStatus, log.CostWarning, log.CostSource, log.CostDetail = 0, "unknown", "", "", nil
+		(completion{}).recordLogUsage(&log)
 		previousRoute = item.Route.ID
 		rate := a.recordRequestRoute(&log, item.Route, item.Channel, upstreamProtocol)
 		timings.First, timings.FirstContent, timings.Finished = time.Time{}, time.Time{}, time.Time{}
-		a.traceAttempt(trace, log)
+		var accountID uint
+		if item.Channel.AccountID != nil {
+			accountID = *item.Channel.AccountID
+		}
+		a.traceAttempt(trace, log, group.ID, accountID, rate.Currency, time.Now())
 		resp, err := a.doRequest(req, item.Channel.UseProxy)
 		if err != nil {
 			cause := context.Cause(ctx)
@@ -507,10 +570,22 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		trace.attemptResponse(resp)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			result, diagnostic := readUpstreamFailure(resp.Body, upstreamProtocol, cancel)
 			guard.Close()
 			resp.Body.Close()
 			cancel()
 			log.Status, log.Error = resp.StatusCode, fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode)
+			if diagnostic.Kind != "" {
+				log.Error += "：" + diagnostic.label()
+			}
+			if result.InputSeen && result.OutputSeen {
+				a.recordRequestCost(&log, result, group, item.Route, item.Channel, rate)
+			}
+			trace.attemptMetrics(log, time.Time{}, diagnostic)
+			if c.Request.Context().Err() != nil {
+				log.Status, log.Error = 499, "客户端已断开"
+				return
+			}
 			trace.endAttempt(log.Status, log.Error)
 			if resp.StatusCode == 400 || resp.StatusCode == 422 || resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 401 && resp.StatusCode != 403 && resp.StatusCode != 404 && resp.StatusCode != 408 && resp.StatusCode != 429 {
 				fail(c, log.Status, log.Error)
@@ -527,9 +602,14 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		guard.attach(resp.Body)
 		resp.Body = guard
 		c.Set("upstream_guard", guard)
+		a.mu.Lock()
+		wasCooling := !a.health[item.Channel.ID].Until.IsZero() || !a.routeHealth[item.Route.ID].Until.IsZero()
+		a.mu.Unlock()
+		recovered := false
 		if group.Strategy == "priority" {
 			c.Set("upstream_committed", func() {
-				if !a.recordMemberSuccess(pickedGroup, item, probe) && releasePick != nil {
+				recovered = a.recordMemberSuccess(pickedGroup, item, probe)
+				if !recovered && releasePick != nil {
 					releasePick()
 				}
 				releasePick = nil
@@ -543,6 +623,8 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		} else {
 			result, err = a.pipeResponse(c, resp, upstreamProtocol, protocol, log.Model)
 		}
+		var diagnostic upstreamDiagnostic
+		_ = errors.As(err, &diagnostic)
 		if err != nil && context.Cause(ctx) != nil {
 			err = context.Cause(ctx)
 		}
@@ -551,16 +633,23 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		timings.Finished = time.Now()
 		resp.Body.Close()
 		cancel()
-		a.recordRequestCost(&log, result, group, item.Route, item.Channel, rate)
+		if err == nil || result.InputSeen && result.OutputSeen {
+			a.recordRequestCost(&log, result, group, item.Route, item.Channel, rate)
+		} else {
+			result.recordLogUsage(&log)
+		}
+		trace.attemptMetrics(log, timings.First, diagnostic)
 		if err == nil {
 			// 完成响应已成功写出，之后的连接关闭不再改变结果。
 			log.Status, log.Error = 200, ""
 			trace.endAttempt(log.Status, log.Error)
 			if !log.Stream || group.Strategy != "priority" {
-				if a.recordMemberSuccess(group, item, probe) {
+				recovered = a.recordMemberSuccess(group, item, probe)
+				if recovered {
 					releasePick = nil
 				}
 			}
+			successGroup, successItem, channelRecovered = group, item, wasCooling && recovered
 			return
 		}
 		log.Status, log.Error = 502, err.Error()
@@ -624,14 +713,14 @@ func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model 
 		return result, errors.New("上游未返回合法 JSON")
 	}
 	body := obj(value)
+	result.applyUsage(body, from)
 	if body["error"] != nil {
-		return result, errors.New("上游返回错误响应")
+		return result, upstreamError(body, "上游返回错误响应")
 	}
 	if from == to {
 		if err := validateCompletion(body, from); err != nil {
 			return result, err
 		}
-		result.applyUsage(body, from)
 		result.captureEnd(body, from)
 		if to != "gemini" {
 			body["model"] = model

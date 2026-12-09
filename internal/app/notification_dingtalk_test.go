@@ -25,6 +25,11 @@ func TestDingtalkMarkdownEvents(t *testing.T) {
 		{"subscription_daily", "daily 剩余 8.0%", "日额度余量偏低", []string{"当日剩余额度：**8.0%**"}},
 		{"subscription_weekly", "weekly 剩余 6.5%", "周额度余量偏低", []string{"本周剩余额度：**6.5%**"}},
 		{"subscription_monthly", "monthly 剩余 4.2%", "月额度余量偏低", []string{"本月剩余额度：**4.2%**"}},
+		{"gateway_budget_near", "已知费用估算 $8 / $10（每日预算）", "密钥接近预算", []string{"每日预算", "$8 / $10"}},
+		{"gateway_budget_reached", "已知费用估算 $10 / $10（每月预算）", "密钥已达预算", []string{"每月预算", "$10 / $10"}},
+		{"model_unavailable", "连续两次检查均无可用成员", "模型暂无可用路由", []string{"连续两次检查"}},
+		{"model_recovered", "实际网关请求已成功完成", "模型已恢复", []string{"实际网关请求已成功完成"}},
+		{"channel_recovered", "模型的实际网关请求已成功完成", "渠道已恢复", []string{"实际网关请求已成功完成"}},
 		{"test", "告警通道连接正常", "通知测试", []string{"这是一条手动测试消息", "看到此消息，说明本次测试已到达接收端"}},
 	}
 	seen := map[string]bool{}

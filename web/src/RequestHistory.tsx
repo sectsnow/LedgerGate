@@ -66,8 +66,10 @@ function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number
         {payload?.attempts.length ? <section className="request-attempts"><h3>上游尝试</h3><ol>{payload.attempts.map((attempt, index) => <li key={index}>
           <div><strong>{attempt.channel_name || `渠道 #${attempt.channel_id}`}</strong><code>{attempt.model}</code><small>{protocolNames[attempt.protocol] || attempt.protocol}</small></div>
           <span>{attemptStatusLabel(attempt.status, attempt.upstream_status)}{attempt.status > 0 && ` · ${seconds(attempt.duration_ms)}`}</span>
+          {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : `$${(attempt.cost_micros/1e6).toFixed(6)}`}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
           {attempt.upstream_request_id && <div className="request-detail-id field-hint"><span>上游请求 ID：<code>{attempt.upstream_request_id}</code></span><CopyButton text={attempt.upstream_request_id} label={`复制第 ${index + 1} 次上游请求 ID`} /></div>}
           {attempt.error && <p className="form-error">{attempt.error}</p>}
+          {attempt.upstream_error_code && <small>上游错误码 {attempt.upstream_error_code}</small>}
           {attempt.reason && <p className="field-hint">{attempt.reason}</p>}
           {attempt.finish_reason && <p className="field-hint">上游结束原因：{requestEndLabel(attempt.finish_reason, attempt.incomplete_reason)}</p>}
         </li>)}</ol></section> : null}
@@ -103,7 +105,7 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
   return <RequestIPLocations><div className="table-scroll"><table className="request-preview"><thead><tr><th>开始时间</th><th>模型／渠道</th><th>状态</th><th>Token</th><th>总耗时</th><th>费用估算</th><th>详情</th></tr></thead><tbody>
     {rows.map(row=>{
       const known=!row.metrics_version || row.usage_recorded && !row.usage_warning;
-      const costKnown=row.cost_status!=="unknown" && (known || row.cost_detail?.mode==="request");
+      const costKnown=!active(row) && row.cost_status!=="unknown";
       const state=active(row) ? "active" : row.status>=400 ? "error" : "ok";
       const StateIcon=state==="active" ? Clock3 : state==="error" ? CircleAlert : CircleCheck;
       return <tr key={row.id}>
@@ -112,7 +114,7 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
         <td><span className="request-state" data-state={state}><StateIcon size={14} aria-hidden="true"/>{row.state==="streaming" ? "输出中" : active(row) ? "进行中" : row.status===499 ? "客户端断开" : row.status>=400 ? "失败" : "已完成"}</span></td>
         <td>{known ? (row.input_tokens+row.output_tokens).toLocaleString("zh-CN") : active(row) ? "等待用量" : "未提供"}</td>
         <td>{(row.duration_ms/1000).toFixed(2)} 秒</td>
-        <td>{costKnown ? `$${(row.cost_micros/1e6).toFixed(6)}` : active(row) ? "等待核算" : "未知"}</td>
+        <td>{costKnown ? `$${(row.cost_micros/1e6).toFixed(6)}${row.cost_status === "partial" ? "（部分）" : ""}` : active(row) ? "等待核算" : "未知"}</td>
         <td><button className="text-button" aria-label={`查看请求 ${row.request_id}`} onClick={()=>setSelected(row.id)}>查看</button></td>
       </tr>;
     })}
@@ -120,10 +122,10 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
   </tbody></table></div>{selected!==null && <Detail key={selected} id={selected} dialog={Dialog} close={()=>setSelected(null)}/>}</RequestIPLocations>;
 }
 
-export default function RequestHistory({ channels, dialog }: { channels: ChannelRow[]; dialog: DialogComponent }) {
+export default function RequestHistory({ channels, dialog, initialQuery = "" }: { channels: ChannelRow[]; dialog: DialogComponent; initialQuery?: string }) {
   const [summaryOnly, setSummaryOnly] = useState(false), [page, setPage] = useState(1);
-  const [draft, setDraft] = useState("");
-  const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState(initialQuery);
+  const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState("");
   const [version, setVersion] = useState(0);
   const [data, setData] = useState<RequestListResult | null>(null);

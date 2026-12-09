@@ -21,11 +21,21 @@ const restoreMarker = ".restore-pending"
 var restoreFiles = []string{"ledgergate.db", "master.key", "admin-password"}
 
 func (a *App) restoreBackup(c *gin.Context) {
-	if !a.backupMu.TryLock() {
-		fail(c, 409, "正在处理备份或数据包，请稍后重试")
+	a.runtimeMu.RLock()
+	authorized := a.requireAdmin(c)
+	config := Config{}
+	if authorized && a.envPassword {
+		config.AdminPassword = a.adminPassword
+	}
+	a.runtimeMu.RUnlock()
+	if !authorized {
 		return
 	}
-	defer a.backupMu.Unlock()
+	if !a.restoreMu.TryLock() {
+		fail(c, 409, "正在校验或恢复另一份备份")
+		return
+	}
+	defer a.restoreMu.Unlock()
 	upload, err := c.Request.MultipartReader()
 	if err != nil {
 		fail(c, 400, "读取备份失败，请选择不超过 4 GiB 的 .lgb 文件")
@@ -111,16 +121,19 @@ func (a *App) restoreBackup(c *gin.Context) {
 	}
 	archive.Close()
 	os.Remove(archive.Name())
-	config := Config{DataDir: incoming}
-	if a.envPassword {
-		config.AdminPassword = a.adminPassword
-	}
+	config.DataDir = incoming
 	staged, err := Open(config)
 	if err != nil {
 		fail(c, 400, "备份数据库无法打开或与当前版本不兼容，当前数据未修改")
 		return
 	}
 	err = staged.DB.Where("1=1").Delete(&Session{}).Error
+	if err == nil {
+		err = staged.DB.Model(&BackupSchedule{}).Where("id = ?", 1).Update("enabled", false).Error
+	}
+	if err == nil {
+		err = staged.DB.Delete(&SyncTask{}, "name = ?", automaticBackupTask).Error
+	}
 	closeErr := staged.Close()
 	if err != nil || closeErr != nil {
 		fail(c, 500, "准备恢复数据失败，当前数据未修改")
@@ -134,6 +147,11 @@ func (a *App) restoreBackup(c *gin.Context) {
 		}
 	}
 	if c.Request.Context().Err() != nil {
+		return
+	}
+	a.runtimeMu.Lock()
+	defer a.runtimeMu.Unlock()
+	if c.Request.Context().Err() != nil || !a.requireAdmin(c) {
 		return
 	}
 	keep = true
@@ -222,6 +240,8 @@ func (a *App) useRestoredData(restored *App) {
 	a.monitoring, a.loginAttempts = restored.monitoring, restored.loginAttempts
 	a.activeRequests, a.accountIcons = nil, nil
 	a.finishedRequests, a.finishedRequestBytes = nil, 0
+	a.accounting = accountingStatus{}
+	a.lastGroupSuccess = nil
 	a.nextRequestID = restored.nextRequestID
 	a.keyTrafficMu.Lock()
 	a.keyTraffic = nil

@@ -68,6 +68,9 @@ func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
 		if err := tx.Where("hour < ?", summaryStart.Unix()).Delete(&RequestHour{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("hour < ?", summaryStart.Unix()).Delete(&RequestAttemptHour{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("date < ?", summaryStart.Format("2006-01-02")).Delete(&RequestDay{}).Error; err != nil {
 			return err
 		}

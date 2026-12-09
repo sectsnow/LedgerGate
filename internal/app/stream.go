@@ -162,7 +162,9 @@ func inspectEvent(event sseEvent, protocol string, result *completion, convert b
 	}
 	kind := event.kind(body)
 	if event.Event == "error" || body["error"] != nil || kind == "error" || kind == "response.failed" || kind == "response.cancelled" {
-		return nil, false, errors.New("上游在流中报告错误")
+		result.applyUsage(body, protocol)
+		result.applyUsage(obj(body["response"]), protocol)
+		return nil, false, upstreamError(body, "上游在流中报告错误")
 	}
 	if protocol == "gemini" {
 		if id := str(body["responseId"]); id != "" {

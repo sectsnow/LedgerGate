@@ -152,7 +152,11 @@ func (a *App) groupRuntimeStatus(c *gin.Context) {
 		fail(c, 500, "读取路由运行状态失败")
 		return
 	}
-	channels := a.availableChannels()
+	channels, err := availableChannels(a.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		fail(c, 500, "读取可用渠道失败")
+		return
+	}
 	result := make([]groupRuntime, 0, len(groups))
 	for _, group := range groups {
 		result = append(result, a.groupRuntimeSnapshot(group, channels))

@@ -80,6 +80,9 @@ test("缓存命中率使用同批样本加权，覆盖率和平均费用排除�
   assert.equal(periodMetrics({ ...period, cache_sample_input_tokens: 0 }).cacheHitRate, null);
   assert.equal(periodMetrics({ requests: 0, cost_unknown_requests: 0, cost_micros: 0 }).costCoverage, null);
   assert.equal(periodMetrics({ ...period, cost_unknown_requests: 10 }).averageCost, null);
+  const partial = periodMetrics({ ...period, cost_partial_requests: 4, cost_partial_micros: 20000 });
+  assert.equal(partial.costCoverage, 40);
+  assert.equal(partial.averageCost, 0.015);
   assert.equal(periodMetrics({ ...period, cache_sample_requests: 11 }).cacheCoverage, null);
   const old = periodMetrics({ requests: 10, input_tokens: 10000, cache_read_tokens: 4000, cost_unknown_requests: 2, cost_micros: 80000 });
   assert.equal(old.cacheHitRate, null);

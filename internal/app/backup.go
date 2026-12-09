@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,18 +28,27 @@ func (a *App) createBackup(c *gin.Context) {
 		return
 	}
 	defer a.backupMu.Unlock()
-	a.authMu.RLock()
-	defer a.authMu.RUnlock()
 	dir, err := os.MkdirTemp(a.dataDir, ".backup-")
 	if err != nil {
 		fail(c, 500, "创建备份临时目录失败")
 		return
 	}
 	defer os.RemoveAll(dir)
-	database := filepath.Join(dir, "ledgergate.db")
-	if err := a.DB.WithContext(c.Request.Context()).Exec("VACUUM INTO ?", database).Error; err != nil {
-		fail(c, 500, fmt.Sprintf("创建数据库快照失败，请检查剩余空间：%v", err))
+	archive := filepath.Join(dir, "backup.lgb")
+	if err := a.writeEncryptedBackup(c.Request.Context(), dir, archive, input.Password); err != nil {
+		fail(c, 500, err.Error())
 		return
+	}
+	c.Header("Content-Type", "application/octet-stream")
+	c.FileAttachment(archive, fmt.Sprintf("ledgergate-%s.lgb", time.Now().UTC().Format("20060102-150405")))
+}
+
+func (a *App) writeEncryptedBackup(ctx context.Context, dir, archive, password string) error {
+	a.authMu.RLock()
+	defer a.authMu.RUnlock()
+	database := filepath.Join(dir, "ledgergate.db")
+	if err := a.DB.WithContext(ctx).Exec("VACUUM INTO ?", database).Error; err != nil {
+		return fmt.Errorf("创建数据库快照失败，请检查剩余空间：%w", err)
 	}
 	files := map[string]io.Reader{}
 	for _, name := range []string{"ledgergate.db", "master.key", "admin-password"} {
@@ -52,37 +62,44 @@ func (a *App) createBackup(c *gin.Context) {
 		}
 		info, statErr := os.Stat(file)
 		if statErr != nil {
-			fail(c, 500, fmt.Sprintf("无法访问备份文件 %s：%v", name, statErr))
-			return
+			return fmt.Errorf("无法访问备份文件 %s：%w", name, statErr)
 		}
 		if !info.Mode().IsRegular() {
-			fail(c, 500, fmt.Sprintf("备份文件 %s 不是普通文件", name))
-			return
+			return fmt.Errorf("备份文件 %s 不是普通文件", name)
 		}
 		if info.Size() > backup.Limit {
-			fail(c, 500, fmt.Sprintf("备份文件 %s 当前 %.2f MiB，超过 4 GiB 上限", name, float64(info.Size())/(1<<20)))
-			return
+			return fmt.Errorf("备份文件 %s 当前 %.2f MiB，超过 4 GiB 上限", name, float64(info.Size())/(1<<20))
 		}
 		data, readErr := os.Open(file)
 		if readErr != nil {
-			fail(c, 500, fmt.Sprintf("读取备份文件 %s 失败：%v", name, readErr))
-			return
+			return fmt.Errorf("读取备份文件 %s 失败：%w", name, readErr)
 		}
 		defer data.Close()
 		files[name] = data
 	}
-	archive := filepath.Join(dir, "backup.lgb")
 	output, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		fail(c, 500, "创建加密备份文件失败，请检查数据目录权限和剩余空间")
-		return
+		return fmt.Errorf("创建加密备份文件失败，请检查数据目录权限和剩余空间：%w", err)
 	}
-	err = backup.EncryptTo(output, files, input.Password)
+	err = backup.EncryptTo(backupOutput{ctx, output}, files, password)
+	if err == nil {
+		err = output.Sync()
+	}
 	closeErr := output.Close()
 	if err != nil || closeErr != nil {
-		fail(c, 500, fmt.Sprintf("生成加密备份失败：%v", errors.Join(err, closeErr)))
-		return
+		return fmt.Errorf("生成加密备份失败：%w", errors.Join(err, closeErr))
 	}
-	c.Header("Content-Type", "application/octet-stream")
-	c.FileAttachment(archive, fmt.Sprintf("ledgergate-%s.lgb", time.Now().UTC().Format("20060102-150405")))
+	return nil
+}
+
+type backupOutput struct {
+	context.Context
+	io.Writer
+}
+
+func (output backupOutput) Write(data []byte) (int, error) {
+	if err := output.Err(); err != nil {
+		return 0, err
+	}
+	return output.Writer.Write(data)
 }
