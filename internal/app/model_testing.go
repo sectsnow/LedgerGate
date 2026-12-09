@@ -52,7 +52,6 @@ type modelTestModels struct {
 	Models   []string `json:"models"`
 	Revision string   `json:"revision"`
 	saved    []string
-	routes   []Route
 }
 
 func loadModelTestModels(db *gorm.DB, channel Channel) (modelTestModels, error) {
@@ -64,16 +63,17 @@ func loadModelTestModels(db *gorm.DB, channel Channel) (modelTestModels, error) 
 			return result, err
 		}
 	}
-	if err := db.Select("id", "group_id", "model").Where("channel_id = ?", channel.ID).Order("id").Find(&result.routes).Error; err != nil {
+	var routes []Route
+	if err := db.Select("id", "group_id", "model").Where("channel_id = ?", channel.ID).Order("id").Find(&routes).Error; err != nil {
 		return result, errors.New("读取渠道模型路由失败")
 	}
 	result.Models = append(result.Models, result.saved...)
-	for _, route := range result.routes {
+	for _, route := range routes {
 		if !slices.Contains(result.Models, route.Model) {
 			result.Models = append(result.Models, route.Model)
 		}
 	}
-	result.Revision = digest(channelModelRevision(channel) + jsonString(result.routes))
+	result.Revision = digest(channelModelRevision(channel) + jsonString(routes))
 	return result, nil
 }
 
@@ -174,11 +174,14 @@ func (a *App) channelTestModels(c *gin.Context) {
 			fail(c, 502, err.Error())
 			return
 		}
+		local := models.Models
 		for _, model := range available {
 			if !slices.Contains(models.Models, model) {
 				models.Models = append(models.Models, model)
 			}
 		}
+		c.JSON(200, object{"models": models.Models, "local_models": local, "revision": models.Revision})
+		return
 	}
 	c.JSON(200, models)
 }
@@ -517,7 +520,7 @@ func (a *App) removeChannelTestModels(c *gin.Context) {
 		return
 	}
 	var result modelTestModels
-	routeIDs := []uint{}
+	var routeIDs []uint
 	err = a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var channel Channel
 		if err := tx.First(&channel, id).Error; err != nil {
@@ -536,22 +539,15 @@ func (a *App) removeChannelTestModels(c *gin.Context) {
 				remaining = append(remaining, model)
 			}
 		}
-		for _, route := range inventory.routes {
-			if slices.Contains(selected, route.Model) {
-				routeIDs = append(routeIDs, route.ID)
-			}
-		}
-		if len(routeIDs) > 0 {
-			if err := tx.Model(&Group{}).Where("active_route_id IN ?", routeIDs).Update("active_route_id", 0).Error; err != nil {
-				return err
-			}
-			if err := tx.Where("id IN ?", routeIDs).Delete(&Route{}).Error; err != nil {
-				return err
-			}
-		}
-		channel.Models = jsonString(remaining)
-		if err := tx.Model(&channel).Update("models", channel.Models).Error; err != nil {
+		routeIDs, err = deleteChannelModelRoutes(tx, id, selected)
+		if err != nil {
 			return err
+		}
+		if len(remaining) != len(inventory.saved) {
+			channel.Models = jsonString(remaining)
+			if err := tx.Model(&channel).Update("models", channel.Models).Error; err != nil {
+				return err
+			}
 		}
 		result, err = loadModelTestModels(tx, channel)
 		return err

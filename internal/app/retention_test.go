@@ -11,6 +11,21 @@ import (
 func TestRetentionKeepsSummaryBoundaryAndActiveCache(t *testing.T) {
 	a := testApp(t)
 	now := usageDay(time.Now()).Add(12 * time.Hour)
+	account := Account{Name: "长期故障", Status: "error"}
+	if err := a.DB.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	activeAlert := Alert{AccountID: account.ID, Kind: "monitor_error", Delivery: "pending", CreatedAt: now.AddDate(0, 0, -365)}
+	if err := a.DB.Create(&activeAlert).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Model(&account).Update("collection_alert_id", activeAlert.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	activeDelivery := NotificationDelivery{AlertID: &activeAlert.ID, ChannelID: 1, ChannelName: "持续故障", Status: "pending", CreatedAt: activeAlert.CreatedAt}
+	if err := a.DB.Create(&activeDelivery).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, age := range []int{0, 29, 30, 364, 365} {
 		at := usageDay(now).AddDate(0, 0, -age)
 		requestUsageForTest(t, a, []RequestLog{{CreatedAt: at, Status: 200, InputTokens: 100, CacheReadTokens: 40, CostMicros: 123}})
@@ -49,6 +64,14 @@ func TestRetentionKeepsSummaryBoundaryAndActiveCache(t *testing.T) {
 	}
 	if requests != 4 || cost != 492 {
 		t.Fatal("cleanup lost or duplicated summary", requests, cost)
+	}
+	var retainedAlert Alert
+	if err := a.DB.First(&retainedAlert, activeAlert.ID).Error; err != nil {
+		t.Fatal("retention removed the active outage alert", err)
+	}
+	var retainedDelivery NotificationDelivery
+	if err := a.DB.First(&retainedDelivery, activeDelivery.ID).Error; err != nil {
+		t.Fatal("retention removed the active outage delivery", err)
 	}
 }
 

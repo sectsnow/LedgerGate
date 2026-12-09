@@ -1,0 +1,55 @@
+@layer theme, base, components, utilities;
+/* 页面布局依赖现有基础样式，因此这里只导入 Tailwind 的主题与工具类。 */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./ui";
+
+@theme inline {
+  --radius-sm: calc(var(--radius-control) - 2px);
+  --radius-md: var(--radius-control);
+  --color-muted-foreground: var(--text-muted);
+  --color-input: var(--ui-control-border);
+  --color-border: var(--border);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--text);
+  --color-secondary: var(--surface-alt);
+  --color-secondary-foreground: var(--text);
+  --color-accent: var(--surface-alt);
+  --color-accent-foreground: var(--text);
+}
+
+:root {
+  --ui-primary: var(--primary-fill);
+  --ui-primary-text: var(--on-accent);
+  --ui-primary-hover: var(--primary-fill-hover);
+  --ui-control-border: var(--border-strong);
+}
+
+[data-slot="select-trigger"] {
+  min-height: var(--control-height);
+  padding: 7px 12px;
+  justify-content: space-between;
+  border: 1px solid var(--ui-control-border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: start;
+}
+
+[data-slot="select-trigger"] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-slot="select-trigger"] > svg { flex-shrink: 0; color: var(--text-muted); }
+[data-slot="select-trigger"]:hover { border-color: var(--text-muted); }
+[data-slot="select-trigger"][data-state="open"] { border-color: var(--accent); }
+[data-slot="select-content"] {
+  border-style: solid;
+  border-radius: var(--radius-panel);
+  max-height: var(--radix-select-content-available-height);
+  box-shadow: var(--depth-floating);
+}
+[data-slot="select-item"] { min-height: 36px; padding-block: 8px; padding-inline-start: 12px; }
+[data-slot="select-item"][data-state="checked"] { color: var(--accent); }
+[data-slot="select-item"][data-highlighted] { background: var(--accent-soft); color: var(--accent); }

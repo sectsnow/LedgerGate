@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { ArrowDownLeft, ArrowUpDown, ArrowUpRight, Bell, CalendarClock, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CirclePause, Inbox, LoaderCircle, Megaphone, Search, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowUpDown, ArrowUpRight, Bell, CalendarClock, CalendarDays, ChevronRight, CircleAlert, CircleCheck, CirclePause, Inbox, LoaderCircle, Megaphone, Wallet } from "lucide-react";
 import { api, type AccountRow, type ActivityPage, type Alert, type AlertPage, type Announcement, type AnnouncementPage, type Data } from "./api";
+import { Pagination, SearchInput } from "./WorkspaceControls";
 import "./monitor-activity.css";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
@@ -10,7 +11,7 @@ const eventIcons: Record<string, typeof Bell> = {
   low_balance: Wallet, rates_changed: ArrowUpDown, announcement: Megaphone, channel_auto_disabled: CirclePause,
   subscription_expiring: CalendarClock, subscription_daily: CalendarDays, subscription_weekly: CalendarDays, subscription_monthly: CalendarDays,
 };
-const deliveryNames: Record<string, string> = { local: "本地记录", pending: "等待发送", sent: "已送达", failed: "发送失败", cooldown: "冷却期仅记录", partial: "部分送达", cancelled: "已取消" };
+const deliveryNames: Record<string, string> = { local: "本地记录", pending: "等待发送", sent: "已送达", failed: "发送失败", cooldown: "仅记录 · 推送限频", partial: "部分送达", cancelled: "已取消" };
 const date = (value: string | null) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "时间未提供";
 const rate = (value: number | null) => value == null ? "未提供" : `${value.toLocaleString("zh-CN", { maximumFractionDigits: 10 })}×`;
 
@@ -45,7 +46,13 @@ function AlertList({ rows, rates = false }: { rows: Alert[]; rates?: boolean }) 
     <span className={`monitor-symbol ${row.kind.includes("recovered") ? "good" : ""}`}><Icon size={16} aria-hidden="true" /></span>
     <div className="monitor-entry-body"><h3>{row.title}</h3>
       {row.kind === "rates_changed" ? <RateChanges row={row} /> : <p className="monitor-message">{row.detail}</p>}
-      <div className="monitor-meta"><time dateTime={row.created_at}>{date(row.created_at)}</time><span>{kinds[row.kind] || row.kind}</span><span className={`badge ${row.delivery}`}>{deliveryNames[row.delivery] || row.delivery}</span></div>
+      <div className="monitor-meta">
+        <time dateTime={row.created_at}>{date(row.created_at)}</time>
+        <span>{kinds[row.kind] || row.kind}</span>
+        <span className={`badge ${row.delivery}`} title={row.delivery === "cooldown" ? "事件已记入历史，本条跳过推送" : undefined}>
+          {deliveryNames[row.delivery] || row.delivery}
+        </span>
+      </div>
       {row.delivery_error && <p className="card-error">{row.delivery_error} · 已尝试 {row.attempts} 次</p>}
       {!!row.deliveries?.length && <details className="notification-delivery-details"><summary>通知投递 · {row.deliveries.length} 个渠道</summary>{row.deliveries.map(delivery => <div className="notification-delivery-line" key={delivery.id}><strong>{delivery.channel_name}</strong><span className={`badge ${delivery.status}`}>{deliveryNames[delivery.status] || delivery.status}</span><span>已尝试 {delivery.attempts} 次</span>{delivery.error && <span className="card-error">{delivery.error}</span>}</div>)}</details>}
     </div>
@@ -98,11 +105,10 @@ export function MonitorHistory({ mode, accounts, revision, dialog }: { mode: "al
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [page, size, query, account, kind, mode, revision]);
-  const pages = Math.max(1, Math.ceil((value?.total || 0) / size));
   const Icon = announcements ? Megaphone : rates ? ArrowUpDown : Bell;
   return <>
     <div className="list-toolbar monitor-toolbar">
-      <div className="search"><Search size={16} /><input aria-label={`搜索${title}`} placeholder={announcements ? "搜索账户、公告标题或正文" : "搜索账户、标题、分组或详情"} value={draft} onChange={event => setDraft(event.target.value)} /></div>
+      <SearchInput aria-label={`搜索${title}`} placeholder={announcements ? "搜索账户、公告标题或正文" : "搜索账户、标题、分组或详情"} value={draft} onValueChange={setDraft} />
       <select aria-label="筛选上游账户" value={account} onChange={event => { setAccount(event.target.value); setPage(1); }}><option value="">全部上游账户</option>{accounts.map(row => <option key={row.account.id} value={row.account.id}>{row.account.name}</option>)}</select>
       {mode === "alerts" && <select aria-label="筛选告警类型" value={kind} onChange={event => { setKind(event.target.value); setPage(1); }}><option value="">全部告警类型</option>{Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>}
     </div>
@@ -111,7 +117,7 @@ export function MonitorHistory({ mode, accounts, revision, dialog }: { mode: "al
       {loading && !value ? <Empty icon={<LoaderCircle size={25} className="spin" aria-hidden="true" />}>正在读取…</Empty> : announcements ? <>{(value as AnnouncementPage | null)?.warnings?.map(warning => <p className="monitor-warning" key={warning}>{warning}</p>)}<AnnouncementList rows={(value as ActivityPage<Announcement> | null)?.items || []} dialog={dialog} /></> : <AlertList rows={(value as AlertPage | null)?.items || []} rates={rates} />}
       <div className="request-pagination"><span>{announcements ? "显示上游最近一次成功采集返回的公告" : `保留最近 ${revision.settings.retention_days} 天记录`}{loading ? " · 正在读取…" : ""}</span>
         <label>每页 <select aria-label={`每页${title}条数`} value={size} onChange={event => { setSize(Number(event.target.value)); setPage(1); }}>{[25, 50, 100, 200].map(count => <option key={count} value={count}>{count}</option>)}</select> 条</label>
-        <button className="secondary" aria-label={`上一页${title}`} disabled={loading || page <= 1} onClick={() => setPage(value => value - 1)}><ChevronLeft size={15} />上一页</button><span>第 {page} / {pages} 页</span><button className="secondary" aria-label={`下一页${title}`} disabled={loading || page >= pages} onClick={() => setPage(value => value + 1)}>下一页<ChevronRight size={15} /></button>
+        <Pagination page={page} pageSize={size} total={value?.total ?? 0} disabled={loading} onPageChange={setPage} />
       </div>
     </div>
   </>;

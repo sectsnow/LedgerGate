@@ -131,6 +131,7 @@ func (a *App) Router() http.Handler {
 			return
 		}
 		for i := range items {
+			items[i].RouteRevision = groupEditRevision(items[i])
 			config := items[i].relayConfig()
 			items[i].RelayConfig = &config
 			items[i].Vendor = items[i].modelVendor()
@@ -371,7 +372,8 @@ func (a *App) saveAccount(c *gin.Context) {
 		}
 	}
 	original := account
-	if account.BaseURL != base || account.Kind != input.Kind || account.Username != input.Username || account.AuthMode != input.AuthMode {
+	sourceChanged := account.BaseURL != base || account.Kind != input.Kind || account.Username != input.Username || account.AuthMode != input.AuthMode
+	if sourceChanged {
 		account.CollectionState = ""
 		account.Cookie = ""
 		account.Token = ""
@@ -432,7 +434,13 @@ func (a *App) saveAccount(c *gin.Context) {
 	if account.ID == 0 {
 		err = a.DB.Create(&account).Error
 	} else {
-		result := a.DB.Model(&Account{}).Where("id = ? AND revision = ? AND token = ? AND refresh_token = ? AND enabled = ?", original.ID, original.Revision, original.Token, original.RefreshToken, original.Enabled).Select("*").Omit("id", "created_at").Updates(&account)
+		omit := []string{"id", "created_at", "collection_failure_at", "collection_alert_id"}
+		if sourceChanged || original.UserID != account.UserID || input.Token != "" || input.Password != "" {
+			account.Rates = jsonString(rateSnapshot{RemovedGroups: map[string]bool{}})
+		} else {
+			omit = append(omit, "rates")
+		}
+		result := a.DB.Model(&Account{}).Where("id = ? AND revision = ? AND token = ? AND refresh_token = ? AND enabled = ?", original.ID, original.Revision, original.Token, original.RefreshToken, original.Enabled).Select("*").Omit(omit...).Updates(&account)
 		err = result.Error
 		if err == nil && result.RowsAffected == 0 {
 			fail(c, 409, "账户配置或凭据已更新，请刷新后重试")
@@ -675,35 +683,50 @@ func (a *App) saveChannel(c *gin.Context) {
 	if sourceChanged {
 		channel.DiscoveredModels, channel.ModelsBaseline, channel.ModelsSyncError, channel.ModelsCheckedAt = "", "", "", nil
 	}
+	var removedModels []string
 	if input.Models != nil {
 		models, err := normalizeChannelModels(*input.Models)
 		if err != nil {
 			fail(c, 400, err.Error())
 			return
 		}
-		if channel.ID != 0 && input.ExpectedModels == nil {
-			fail(c, 400, "保存模型列表时请提供编辑前的列表")
-			return
+		if channel.ID != 0 {
+			if input.ExpectedModels == nil {
+				fail(c, 400, "保存模型列表时请提供编辑前的列表")
+				return
+			}
+			removedModels = removedChannelModels(*input.ExpectedModels, models)
 		}
 		channel.Models = jsonString(models)
 	}
+	var removedRouteIDs []uint
 	if channel.ID == 0 {
 		err = a.DB.Create(&channel).Error
 	} else {
-		query := a.DB.Model(&Channel{}).Where("id = ? AND enabled = ? AND COALESCE(auto_disabled_reason, '') = ?", channel.ID, originalEnabled, originalAutoReason).Select("*").Omit("id", "created_at")
 		omit := []string{"id", "created_at"}
 		if !sourceChanged {
 			omit = append(omit, "discovered_models", "models_baseline", "models_sync_error", "models_checked_at")
 		}
 		if input.Models == nil {
 			omit = append(omit, "models")
-		} else {
-			query = query.Where("COALESCE(models, '') = ?", *input.ExpectedModels)
 		}
-		query = query.Omit(omit...)
-		result := query.Updates(&channel)
-		err = result.Error
-		if err == nil && result.RowsAffected == 0 {
+		err = a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+			query := tx.Model(&Channel{}).Where("id = ? AND enabled = ? AND COALESCE(auto_disabled_reason, '') = ?", channel.ID, originalEnabled, originalAutoReason)
+			if input.Models != nil {
+				query = query.Where("COALESCE(models, '') = ?", *input.ExpectedModels)
+			}
+			result := query.Select("*").Omit(omit...).Updates(&channel)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errChannelModelsChanged
+			}
+			var err error
+			removedRouteIDs, err = deleteChannelModelRoutes(tx, channel.ID, removedModels)
+			return err
+		})
+		if errors.Is(err, errChannelModelsChanged) {
 			fail(c, 409, "渠道或模型列表已更新，请重新打开编辑后再保存")
 			return
 		}
@@ -714,6 +737,9 @@ func (a *App) saveChannel(c *gin.Context) {
 	}
 	a.mu.Lock()
 	delete(a.health, channel.ID)
+	for _, id := range removedRouteIDs {
+		delete(a.weights, id)
+	}
 	a.mu.Unlock()
 	c.JSON(200, channel)
 }
@@ -745,7 +771,8 @@ func (a *App) deleteChannel(c *gin.Context) {
 func (a *App) saveGroup(c *gin.Context) {
 	var input struct {
 		Group
-		ActiveRouteIndex *int `json:"active_route_index"`
+		ActiveRouteIndex      *int   `json:"active_route_index"`
+		ExpectedRouteRevision string `json:"expected_route_revision"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "模型路由参数无效")
@@ -754,6 +781,7 @@ func (a *App) saveGroup(c *gin.Context) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Vendor = strings.TrimSpace(input.Vendor)
 	input.PriceModel = strings.TrimSpace(input.PriceModel)
+	input.RouteRevision = ""
 	if len(input.Vendor) > 80 || len(input.PriceModel) > 250 || (input.PriceMode != "" && input.PriceMode != "auto" && input.PriceMode != "manual") {
 		fail(c, 400, "厂商、计价模型或计价方式无效")
 		return
@@ -841,13 +869,25 @@ func (a *App) saveGroup(c *gin.Context) {
 			return
 		}
 		seen[key] = true
-		route.ID, route.GroupID = 0, input.ID
 	}
 	err := a.DB.Transaction(func(tx *gorm.DB) error {
 		var current Group
 		if input.ID != 0 {
 			if err := tx.Preload("Routes").First(&current, input.ID).Error; err != nil {
 				return err
+			}
+			if input.ExpectedRouteRevision != "" {
+				if input.ExpectedRouteRevision != groupEditRevision(current) {
+					return errGroupRoutesChanged
+				}
+			} else {
+				for _, route := range input.Routes {
+					if route.ID != 0 && !slices.ContainsFunc(current.Routes, func(saved Route) bool {
+						return saved.ID == route.ID || saved.ChannelID == route.ChannelID && saved.Model == route.Model
+					}) {
+						return errGroupRoutesChanged
+					}
+				}
 			}
 		}
 		prepareGroupPricing(&input.Group, current)
@@ -858,7 +898,7 @@ func (a *App) saveGroup(c *gin.Context) {
 			return err
 		}
 		for i := range input.Routes {
-			input.Routes[i].GroupID = input.ID
+			input.Routes[i].ID, input.Routes[i].GroupID = 0, input.ID
 		}
 		if err := tx.Create(&input.Routes).Error; err != nil {
 			return err
@@ -869,6 +909,10 @@ func (a *App) saveGroup(c *gin.Context) {
 		}
 		return nil
 	})
+	if errors.Is(err, errGroupRoutesChanged) {
+		fail(c, 409, err.Error())
+		return
+	}
 	if err != nil {
 		fail(c, 409, "模型名称已存在或保存失败")
 		return

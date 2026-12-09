@@ -8,7 +8,7 @@ export function StatsLoading({ label, overview = false }: { label: string; overv
   return (
     <div className="stats-loading" role="status">
       <p>{label}</p>
-      <div className={`stats-grid ${overview ? "panel dashboard-stats" : "finance-stats"}`} aria-hidden="true">
+      <div className={`stats-grid ${overview ? "dashboard-stats" : "finance-stats"}`} aria-hidden="true">
         {Array.from({ length: 3 }, (_, index) => <div className="stat-card" key={index} />)}
       </div>
     </div>

@@ -16,7 +16,7 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
   const [scrollLeft, setScrollLeft] = useState(0);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [metric, setMetric] = useState<RequestTrendMetric>("requests");
-  const gradientID = useId(), tooltipID = useId();
+  const tooltipID = useId();
   const { label, series } = requestTrendMetrics[metric];
   useEffect(() => {
     if (!container.current) return;
@@ -78,10 +78,6 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
         <svg className="request-trend-svg" viewBox={`0 0 ${chartWidth} 204`} style={{ minWidth: minimumWidth || undefined }} role="img" aria-label={`${label}平滑曲线面积图`}
           onPointerMove={inspect} onClick={inspect} onPointerLeave={() => setActiveIndex(null)}>
           <desc>按小时或日期汇总{label}，曲线经过实际数据点且不叠加，纵轴从零开始，未知数据留空。</desc>
-          <defs>{series.map(item => <linearGradient key={item.key} id={`${gradientID}-${item.key}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={item.color} stopOpacity={0.22} />
-            <stop offset="100%" stopColor={item.color} stopOpacity={0.02} />
-          </linearGradient>)}</defs>
           {[0, maxValue / 2, maxValue].map(value => <g key={value}>
             <line className="request-trend-grid" x1={left} x2={chartWidth - right} y1={y(value)} y2={y(value)} />
             <text x={left - 9} y={y(value) + 4} textAnchor="end">{requestTrendFormat(metric, value)}</text>
@@ -90,8 +86,8 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
             {item.segments.map((segment, i) => {
               const path = requestTrendPath(segment);
               return <g key={i}>
-                <path d={`${path} L${segment.at(-1)!.x},${bottom} L${segment[0].x},${bottom} Z`} fill={`url(#${gradientID}-${item.key})`} />
-                <path className="request-trend-line" d={path} style={{ stroke: item.color }} />
+                <path d={`${path} L${segment.at(-1)!.x},${bottom} L${segment[0].x},${bottom} Z`} fill={item.color} fillOpacity={0.1} />
+                <path className="request-trend-line" d={path} style={{ stroke: item.color }} strokeDasharray={item.marker === "square" ? "5 4" : undefined} />
                 <TrendMarker {...segment.at(-1)!} color={item.color} marker={item.marker}/>
               </g>;
             })}

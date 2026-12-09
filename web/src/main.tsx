@@ -1,7 +1,7 @@
-import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { version } from "../package.json";
-import { ArrowLeft, ArrowUpRight, BellRing, CircleAlert, Database, History, LoaderCircle, LogOut, Network, Plus, RefreshCw, SearchX, Settings2, ShieldCheck, Timer, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BellRing, ChartColumnIncreasing, CircleAlert, Database, FlaskConical, Gauge, History, KeyRound, LoaderCircle, Network, Plus, Radio, RefreshCw, SearchX, Settings2, ShieldCheck, Timer, Users, X } from "lucide-react";
 import { api, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Group, type PriceSyncResult, type RuntimeOptions, type Settings } from "./api";
 import { AccountDetail, AccountForm, Accounts } from "./Accounts";
 import AdminPasswordPanel, { adminPasswordError } from "./AdminPasswordPanel";
@@ -15,8 +15,6 @@ import GenerateModels from "./GenerateModels";
 import GeoIPSettings from "./GeoIPSettings";
 import ImportChannels from "./ImportChannels";
 import LazyWorkspace from "./LazyWorkspace";
-import ModelTests from "./ModelTests";
-import { GroupForm, Models } from "./Models";
 import { MonitorHistory } from "./MonitorActivity";
 import NotificationPanel from "./NotificationPanel";
 import ProxySettings from "./ProxySettings";
@@ -25,34 +23,50 @@ import { settingsSection, type SettingsSection } from "./settingsSection";
 import ThemePicker from "./ThemePicker";
 import { applyTheme, readTheme } from "./themes";
 import useWorkspaceData from "./useWorkspaceData";
-import WidgetCredentialPanel from "./WidgetCredentialPanel";
 import { Button, Dialog, Empty, Field } from "./WorkspaceControls";
+import { Input } from "./ui/input";
 import { date } from "./workspaceFormat";
 import { analyticsTabs, settingsTabs, monitorTabs, workspacePage, workspacePollInterval } from "./workspaceNavigation";
 import { workspaceScrollElement } from "./workspaceScroll";
 import { StatsLoading } from "./WorkspaceStats";
+import WorkspaceHeader from "./WorkspaceHeader";
 import WorkspaceTabs from "./WorkspaceTabs";
+import "./shadcn.css";
 import "./gateway-operations.css";
 import "./style.css";
 import "./themes.css";
 import "./workspace-layout.css";
+import "./genesis.css";
 
 const Analytics = lazy(() => import("./Analytics"));
 const AnalysisDetail = lazy(() => import("./AnalysisDetail"));
 const Keys = lazy(() => import("./Keys"));
+const Models = lazy(() => import("./Models").then(module => ({ default: module.Models })));
+const GroupForm = lazy(() => import("./Models").then(module => ({ default: module.GroupForm })));
+const ModelTests = lazy(() => import("./ModelTests"));
+const WidgetCredentialPanel = lazy(() => import("./WidgetCredentialPanel"));
 
-const pages = [
-  { id: "overview", name: "运行概览" },
-  { id: "analytics", name: "统计分析" },
-  { id: "requests", name: "请求记录" },
-  { id: "accounts", name: "上游账户" },
-  { id: "channels", name: "转发渠道" },
-  { id: "models", name: "模型路由" },
-  { id: "model-tests", name: "模型测试" },
-  { id: "keys", name: "网关密钥" },
-  { id: "monitor", name: "监控中心" },
-  { id: "settings", name: "系统设置" },
+const navigationGroups = [
+  { name: "总览", pages: [
+    { id: "overview", name: "运行概览", icon: Gauge },
+  ] },
+  { name: "分析与排障", pages: [
+    { id: "analytics", name: "统计分析", icon: ChartColumnIncreasing },
+    { id: "requests", name: "请求记录", icon: History },
+  ] },
+  { name: "接入与调度", pages: [
+    { id: "accounts", name: "上游账户", icon: Users },
+    { id: "channels", name: "转发渠道", icon: Radio },
+    { id: "models", name: "模型路由", icon: Network },
+    { id: "model-tests", name: "模型测试", icon: FlaskConical },
+    { id: "keys", name: "网关密钥", icon: KeyRound },
+  ] },
+  { name: "监控与系统", pages: [
+    { id: "monitor", name: "监控中心", icon: BellRing },
+    { id: "settings", name: "系统设置", icon: Settings2 },
+  ] },
 ];
+const pages = navigationGroups.flatMap(group => group.pages);
 
 function Login({ done, notice }: { done: () => void; notice: string }) {
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
@@ -60,6 +74,7 @@ function Login({ done, notice }: { done: () => void; notice: string }) {
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     let active = true;
     api<{ setup_required: boolean }>("/setup")
@@ -67,6 +82,9 @@ function Login({ done, notice }: { done: () => void; notice: string }) {
       .catch((error) => { if (active) setError(error.message); });
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (setupRequired !== null && document.activeElement === document.body) passwordInput.current?.focus();
+  }, [setupRequired]);
   return (
     <main className="login">
       <div className="login-brand">
@@ -105,42 +123,44 @@ function Login({ done, notice }: { done: () => void; notice: string }) {
       >
         <ShieldCheck size={25} />
         <h2>{setupRequired ? "设置管理员密码" : "登录控制台"}</h2>
-        <p>
-          {setupRequired === null ? "正在检查初始化状态…" : setupRequired
-            ? "首次使用，请设置 8–72 字节的管理员密码，设置后自动登录。"
-            : "使用管理员密码登录。"}
-        </p>
+        {setupRequired !== false && <p>
+          {setupRequired === null ? "正在检查初始化状态…" : "首次使用，请设置 8–72 字节的管理员密码，设置后自动登录。"}
+        </p>}
         <Field label="管理员密码">
-          <input
-            autoFocus
+          <Input
+            ref={passwordInput}
             type="password"
             autoComplete={setupRequired ? "new-password" : "current-password"}
             disabled={busy || setupRequired === null}
             required
+            aria-invalid={!!error && setupRequired !== null || undefined}
+            aria-describedby={error ? "login-error" : undefined}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => { setPassword(e.target.value); setError(""); }}
           />
         </Field>
         {setupRequired && (
           <Field label="确认密码">
-            <input
+            <Input
               type="password"
               autoComplete="new-password"
               required
               disabled={busy}
+              aria-invalid={!!error || undefined}
+              aria-describedby={error ? "login-error" : undefined}
               value={confirmation}
-              onChange={(e) => setConfirmation(e.target.value)}
+              onChange={(e) => { setConfirmation(e.target.value); setError(""); }}
             />
           </Field>
         )}
         {error && (
-          <p className="form-error" role="alert">
+          <p className="form-error" role="alert" id="login-error">
             {error}
           </p>
         )}
         {notice && <p className="login-notice" role="status">{notice}</p>}
         {setupRequired === null && error && <button type="button" className="secondary" onClick={() => location.reload()}>重新连接</button>}
-        <Button className="primary" busy={busy || setupRequired === null} type="submit">
+        <Button variant="default" size="lg" busy={busy || setupRequired === null} type="submit">
           {setupRequired ? "设置并进入控制台" : "进入控制台"}
           <ArrowUpRight size={17} />
         </Button>
@@ -180,6 +200,7 @@ function App() {
   const [priceSyncResult, setPriceSyncResult] = useState<PriceSyncResult | null>(null);
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [requestRevision, setRequestRevision] = useState(0);
+  const [modelTestRevision, setModelTestRevision] = useState(0);
   const [generateModels, setGenerateModels] = useState(false);
   const [detail, setDetail] = useState<Account | null>(null);
   const [importAccount, setImportAccount] = useState<Account | null>(null);
@@ -301,135 +322,110 @@ function App() {
   };
   return (
     <div className="shell">
-      <header className="workspace-bar">
-        <div className="workspace-bar-inner">
-          <a className="brand" href="#overview" aria-label="LedgerGate 首页">
-            <BrandMark />
-            <span>LedgerGate</span>
-          </a>
-          <nav className="workspace-nav" aria-label="工作区">
-            {pages.map(item => (
-              <a
-                key={item.id}
-                href={`#${workspacePage(item.id)}`}
-                aria-label={item.name}
-                aria-current={current.id === item.id ? "page" : undefined}
-              >
-                {item.name}
-                {item.id === "accounts" && badAccounts > 0 && <span className="badge low nav-count">{badAccounts}</span>}
-              </a>
-            ))}
-          </nav>
-          <select className="mobile-navigation" aria-label="切换工作区" value={current.id} onChange={event => navigate(event.target.value)}>
-            {pages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-          <button className="icon-button workspace-logout" aria-label="退出登录" title="退出登录" onClick={() => void logout()}>
-            <LogOut size={18} aria-hidden="true" />
-          </button>
-        </div>
-      </header>
+      <WorkspaceHeader groups={navigationGroups} current={current.id} badAccounts={badAccounts} navigate={navigate} logout={() => void logout()} />
       <main>
-        <header className="topbar">
-          <div className="page-header">
-            <div>
-              {accountID && (
-                <button
-                  className="text-button account-back"
-                  onClick={() => navigate("accounts")}
-                >
-                  <ArrowLeft size={15} />
-                  返回上游账户
-                </button>
-              )}
-              <h1 title={pageTitle}>{pageTitle}</h1>
-              {selectedAccount && (
-                <p className="account-channel-site" title={selectedAccount.base_url}>
-                  {selectedAccount.base_url}
-                </p>
-              )}
-            </div>
-            <div className="header-actions">
-              <Button
-                className="secondary"
-                busy={loading}
-                onClick={async () => {
-                  setLoading(true);
-                  try {
-                    if (current.id === "requests") setRequestRevision(value => value + 1);
-                    await refresh();
-                  } catch (e) {
-                    setMessage((e as Error).message);
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-              >
-                <RefreshCw size={16} />
-                刷新
-              </Button>
-              {["overview", "accounts"].includes(current.id) && !accountID && (
-                <button className="primary" onClick={addAccount}>
-                  <Plus size={17} />
-                  接入账户
-                </button>
-              )}
-              {selectedAccount && (
-                <button
-                  className="secondary"
-                  onClick={() => setImportAccount(selectedAccount)}
-                >
-                  导入已有密钥
-                </button>
-              )}
-              {(current.id === "channels" || selectedAccount) && (
-                <button
-                  className="primary"
-                  onClick={() => addChannel(selectedAccount || null)}
-                >
-                  <Plus size={17} />
-                  添加渠道
-                </button>
-              )}
-              {current.id === "models" && (
+        <div className="page-content" role="region" aria-label={`${pageTitle}内容`} tabIndex={0}>
+          <header className="topbar" data-page={current.id}>
+            <div className="page-header">
+              <div>
+                {accountID && (
+                  <button
+                    className="text-button account-back"
+                    onClick={() => navigate("accounts")}
+                  >
+                    <ArrowLeft size={15} />
+                    返回上游账户
+                  </button>
+                )}
+                <h1 title={pageTitle}>{pageTitle}</h1>
+                {selectedAccount && (
+                  <p className="account-channel-site" title={selectedAccount.base_url}>
+                    {selectedAccount.base_url}
+                  </p>
+                )}
+              </div>
+              <div className="header-actions">
                 <Button
-                  className="secondary"
-                  busy={priceSyncBusy}
-                  disabled={!data?.groups.length}
+                  variant="outline"
+                  busy={loading}
                   onClick={async () => {
-                    setPriceSyncBusy(true);
+                    setLoading(true);
                     try {
-                      const result = await api<PriceSyncResult>("/groups/sync-prices", "POST");
+                      if (current.id === "requests") setRequestRevision(value => value + 1);
                       await refresh();
-                      setPriceSyncResult(result);
-                    } catch (error) {
-                      setMessage((error as Error).message);
+                      if (current.id === "model-tests") setModelTestRevision(value => value + 1);
+                    } catch (e) {
+                      setMessage((e as Error).message);
                     } finally {
-                      setPriceSyncBusy(false);
+                      setLoading(false);
                     }
                   }}
                 >
-                  同步价格
+                  <RefreshCw size={16} />
+                  刷新
                 </Button>
-              )}
-              {current.id === "models" && (
-                <button
-                  className="secondary"
-                  onClick={() => setGenerateModels(true)}
-                >
-                  <Network size={17} />
-                  从渠道生成
-                </button>
-              )}
-              {current.id === "models" && (
-                <button className="primary" onClick={() => setGroupEdit("new")}>
-                  <Plus size={17} />
-                  添加模型
-                </button>
-              )}
+                {["overview", "accounts"].includes(current.id) && !accountID && (
+                  <Button variant="default" onClick={addAccount}>
+                    <Plus size={17} />
+                    接入账户
+                  </Button>
+                )}
+                {selectedAccount && (
+                  <button
+                    className="secondary"
+                    onClick={() => setImportAccount(selectedAccount)}
+                  >
+                    导入已有密钥
+                  </button>
+                )}
+                {(current.id === "channels" || selectedAccount) && (
+                  <Button
+                    variant="default"
+                    onClick={() => addChannel(selectedAccount || null)}
+                  >
+                    <Plus size={17} />
+                    添加渠道
+                  </Button>
+                )}
+                {current.id === "models" && (
+                  <Button
+                    variant="outline"
+                    busy={priceSyncBusy}
+                    disabled={!data?.groups.length}
+                    onClick={async () => {
+                      setPriceSyncBusy(true);
+                      try {
+                        const result = await api<PriceSyncResult>("/groups/sync-prices", "POST");
+                        await refresh();
+                        setPriceSyncResult(result);
+                      } catch (error) {
+                        setMessage((error as Error).message);
+                      } finally {
+                        setPriceSyncBusy(false);
+                      }
+                    }}
+                  >
+                    同步价格
+                  </Button>
+                )}
+                {current.id === "models" && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setGenerateModels(true)}
+                  >
+                    <Network size={17} />
+                    从渠道生成
+                  </Button>
+                )}
+                {current.id === "models" && (
+                  <Button variant="default" onClick={() => setGroupEdit("new")}>
+                    <Plus size={17} />
+                    添加模型
+                  </Button>
+                )}
+              </div>
             </div>
-          </div>
-        </header>
-        <div className="page-content" role="region" aria-label={`${pageTitle}内容`} tabIndex={0}>
+          </header>
           {message && (
             <div className="notice" role="status">
               <span>{message}</span>
@@ -506,10 +502,25 @@ function App() {
                 />
               )}
               {current.id === "models" && (
-                <Models data={data} edit={setGroupEdit} run={run} refresh={refresh} />
+                <LazyWorkspace key={route}>
+                  <Suspense fallback={<p role="status">正在加载模型路由…</p>}>
+                    <Models data={data} edit={setGroupEdit} run={run} refresh={refresh} />
+                    {groupEdit && <GroupForm
+                      group={groupEdit === "new" ? undefined : groupEdit}
+                      channels={data.channels}
+                      accounts={data.accounts}
+                      close={() => setGroupEdit(null)}
+                      saved={refresh}
+                    />}
+                  </Suspense>
+                </LazyWorkspace>
               )}
               {current.id === "model-tests" && (
-                <ModelTests channels={data.channels} accounts={data.accounts} groups={data.groups} changed={refresh} />
+                <LazyWorkspace key={route}>
+                  <Suspense fallback={<p role="status">正在加载模型测试…</p>}>
+                    <ModelTests channels={data.channels} accounts={data.accounts} groups={data.groups} revision={modelTestRevision} changed={refresh} />
+                  </Suspense>
+                </LazyWorkspace>
               )}
               {current.id === "keys" && <LazyWorkspace key={route}><Suspense fallback={<p role="status">正在加载网关密钥…</p>}><Keys data={data} run={run} /></Suspense></LazyWorkspace>}
               {current.id === "requests" && (
@@ -524,7 +535,13 @@ function App() {
                 {section==="general" && <><ThemePicker value={theme} change={setTheme} /><AdminPasswordPanel /></>}
                 {section==="runtime" && <><ProxySettings key={settingsRevision} /><GeoIPSettings key={`geoip-${settingsRevision}`} /><SettingsForm key={`runtime-${settingsRevision}`} section="runtime" settings={data.settings} run={run} /></>}
                 {section==="notifications" && <><NotificationPanel key={`notifications-${settingsRevision}`} accounts={data.accounts} defaultRetries={data.settings.runtime.notification_retries} dialog={Dialog} field={Field} /><SettingsForm key={`notify-${settingsRevision}`} section="notifications" settings={data.settings} run={run} /></>}
-                {section==="widget" && <WidgetCredentialPanel key={`widget-${settingsRevision}`} />}
+                {section==="widget" && (
+                  <LazyWorkspace key={route}>
+                    <Suspense fallback={<p role="status">正在加载小部件设置…</p>}>
+                      <WidgetCredentialPanel key={`widget-${settingsRevision}`} />
+                    </Suspense>
+                  </LazyWorkspace>
+                )}
                 {section==="data" && <><SettingsForm key={`data-${settingsRevision}`} section="data" settings={data.settings} run={run} /><DataTransferPanel changed={async settingsImported => { await refresh(); if (settingsImported) setSettingsRevision(value => value + 1); }} /><BackupPanel dialog={Dialog} /></>}
                 {section==="about" && <BuildInfoPanel build={data.build} frontend={version} />}
               </>}
@@ -561,15 +578,6 @@ function App() {
           saved={refresh}
         />
       )}
-      {groupEdit && data && (
-        <GroupForm
-          group={groupEdit === "new" ? undefined : groupEdit}
-          channels={data.channels}
-          accounts={data.accounts}
-          close={() => setGroupEdit(null)}
-          saved={refresh}
-        />
-      )}
       {generateModels && data && (
         <Dialog
           title="从渠道生成模型路由"
@@ -579,6 +587,10 @@ function App() {
             channels={data.channels}
             accounts={data.accounts}
             close={() => setGenerateModels(false)}
+            synced={async (count) => {
+              await refresh();
+              setMessage(`已同步 ${count} 条渠道的所选模型`);
+            }}
             generated={async (result) => {
               await refresh();
               setMessage(

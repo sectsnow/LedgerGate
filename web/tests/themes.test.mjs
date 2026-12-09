@@ -15,6 +15,8 @@ test("every theme has readable text, controls, statuses and code colors", () => 
     ["--text", "--bg"], ["--text", "--surface"], ["--text", "--surface-alt"],
     ["--text-muted", "--surface"], ["--text-muted", "--surface-alt"], ["--text-muted", "--bg"],
     ["--accent", "--surface"], ["--accent", "--bg"], ["--accent", "--accent-soft"],
+    ["--on-accent", "--primary-fill"], ["--on-accent", "--primary-fill-hover"],
+    ["#ffffff", "--danger-fill"], ["#ffffff", "--danger-fill-hover"],
     ["--on-accent", "--accent"], ["--on-accent", "--accent-hover"],
     ["--success", "--success-soft"], ["--warning", "--warning-soft"], ["--danger", "--danger-soft"],
     ["--on-danger", "--danger"], ["--danger", "--surface"],
@@ -27,11 +29,19 @@ test("every theme has readable text, controls, statuses and code colors", () => 
     ...["--code-key", "--code-string", "--code-number", "--code-literal"].map(color => [color, "--surface-alt"]),
   ];
   for (const theme of themes) for (const [foreground, background] of pairs) {
-    const a = luminance(theme.colors[foreground]);
+    const a = luminance(theme.colors[foreground] ?? foreground);
     const b = luminance(theme.colors[background]);
     const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     assert(ratio >= 4.5, `${theme.id}: ${foreground} against ${background} is ${ratio.toFixed(2)}:1`);
   }
+});
+
+test("the light Genesis palette uses indigo accents and distinct data colors", () => {
+  const light = themes[0].colors;
+  assert.equal(light["--indigo"], "#6366f1");
+  assert.equal(light["--primary-fill-hover"], "#4f46e5");
+  assert.equal(light["--purple"], "#7c3aed");
+  assert.equal(light["--usage-secondary"], "#7c3aed");
 });
 
 test("data categories retain distinct colors with matching tinted surfaces", () => {

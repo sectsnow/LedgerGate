@@ -51,6 +51,10 @@ func TestChannelModelPreviewAndSelection(t *testing.T) {
 	if a.DB.Preload("Routes").First(&group, group.ID).Error != nil {
 		t.Fatal("could not load original model routes")
 	}
+	deselected := Route{GroupID: group.ID, ChannelID: channel.ID, Model: "local-model", Weight: 1, Priority: 1}
+	if err := a.DB.Create(&deselected).Error; err != nil {
+		t.Fatal(err)
+	}
 	preview := previewModelsForTest(t, h, cookie, channel)
 	if !reflect.DeepEqual(preview.Models, []string{"alpha", "beta"}) || !reflect.DeepEqual(preview.SavedModels, []string{"alpha", "local-model"}) || calls.Load() != 2 {
 		t.Fatal("preview did not merge all protocols or preserve saved models", preview)
@@ -69,7 +73,7 @@ func TestChannelModelPreviewAndSelection(t *testing.T) {
 	}
 	var current Group
 	if a.DB.Preload("Routes").First(&current, group.ID).Error != nil || !reflect.DeepEqual(current, group) {
-		t.Fatal("selection changed an existing model or its routes")
+		t.Fatal("selection did not remove exactly the deselected model's route")
 	}
 	if w := call(h, "PUT", path, jsonString(object{"models": []string{"alpha"}, "revision": preview.Revision}), cookie); w.Code != 409 {
 		t.Fatal("stale preview overwrote a newer selection")

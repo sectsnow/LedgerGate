@@ -19,9 +19,9 @@ export default function WidgetSettings({ version, reading, onReading, prefs, cur
   useEffect(() => {
     let active = true;
     void invoke<boolean>("get_autostart").then(value => { if (active) setAutostart(value); }).catch(reason => { if (active) setStartupError(String(reason)); });
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    document.addEventListener("keydown", escape);
-    return () => { active = false; document.removeEventListener("keydown", escape); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); };
+    window.addEventListener("keydown", escape);
+    return () => { active = false; window.removeEventListener("keydown", escape); };
   }, [onClose]);
   async function changeStartup(enabled: boolean) {
     setStartupBusy(true); setStartupError("");

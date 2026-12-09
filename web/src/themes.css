@@ -4,7 +4,7 @@
 [data-tone="cost"] { --tone: var(--data-cost); --tone-soft: var(--data-cost-soft); }
 [data-tone="danger"] { --tone: var(--danger); --tone-soft: var(--danger-soft); }
 .panel[data-tone] > .panel-heading > svg { color: var(--tone); }
-.shell svg { stroke-width: 1.75; }
+:is(.shell, .workspace-dialog) svg { stroke-width: 1.75; }
 .header-actions { flex-wrap: wrap; }
 .appearance-panel { margin-bottom: 24px; }
 .theme-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 0 var(--card-padding) var(--card-padding); border: 0; }

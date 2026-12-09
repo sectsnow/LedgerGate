@@ -14,6 +14,7 @@ import {
   type ChannelBatchResult,
   type Group,
 } from "./api";
+import { ConfirmDialog } from "./WorkspaceControls";
 
 export function ChannelSelection({
   selected,
@@ -54,7 +55,6 @@ export default function ChannelBatch({
   setBusy,
   execute,
   completed,
-  dialog: Dialog,
 }: {
   channels: Channel[];
   sync: () => void;
@@ -63,11 +63,6 @@ export default function ChannelBatch({
   setBusy: (value: boolean) => void;
   execute: (input: ChannelBatchInput) => Promise<ChannelBatchResult>;
   completed: (result: ChannelBatchResult) => void;
-  dialog: React.ComponentType<{
-    title: string;
-    children: React.ReactNode;
-    close: () => void;
-  }>;
 }) {
   const [action, setAction] = useState<"delete" | "protocols" | null>(null);
   const [protocols, setProtocols] = useState(["openai"]);
@@ -98,12 +93,13 @@ export default function ChannelBatch({
       });
       setResult(result);
       completed(result);
-      setAction(null);
-    } catch (error) {
-      setError((error as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function reportError(error: Error) {
+    setError(error.message);
   }
 
   return (
@@ -112,7 +108,7 @@ export default function ChannelBatch({
         <button
           className="secondary"
           disabled={unavailable}
-          onClick={() => apply("enable")}
+          onClick={() => void apply("enable").catch(reportError)}
         >
           <Play size={14} />
           批量启用
@@ -120,7 +116,7 @@ export default function ChannelBatch({
         <button
           className="secondary"
           disabled={unavailable}
-          onClick={() => apply("disable")}
+          onClick={() => void apply("disable").catch(reportError)}
         >
           <Pause size={14} />
           批量停用
@@ -195,11 +191,13 @@ export default function ChannelBatch({
         </div>
       )}
       {action && (
-        <Dialog
+        <ConfirmDialog
           title={action === "delete" ? "批量删除渠道" : "批量修改协议"}
-          close={() => {
-            if (!busy) setAction(null);
-          }}
+          confirmLabel={action === "delete" ? `确认删除 ${channels.length} 条渠道` : "保存协议"}
+          close={() => setAction(null)}
+          onConfirm={() => apply(action)}
+          disabled={unavailable || (action === "protocols" && protocols.length === 0)}
+          destructive={action === "delete"}
         >
           {action === "delete" ? (
             <>
@@ -254,34 +252,7 @@ export default function ChannelBatch({
               <small>保存后，所选渠道使用这里勾选的协议。</small>
             </fieldset>
           )}
-          {error && (
-            <p className="form-error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="form-footer">
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => setAction(null)}
-            >
-              取消
-            </button>
-            <button
-              className={action === "delete" ? "destructive" : "primary"}
-              disabled={
-                unavailable ||
-                (action === "protocols" && protocols.length === 0)
-              }
-              onClick={() => apply(action)}
-            >
-              {busy && <LoaderCircle size={16} className="spin" />}
-              {action === "delete"
-                ? `确认删除 ${channels.length} 条渠道`
-                : "保存协议"}
-            </button>
-          </div>
-        </Dialog>
+        </ConfirmDialog>
       )}
     </>
   );

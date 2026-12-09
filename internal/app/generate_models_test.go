@@ -55,9 +55,13 @@ func TestGenerateModelsFromImportedChannels(t *testing.T) {
 	if err := a.DB.Model(&one).Updates(map[string]any{"account_id": account.ID, "upstream_key_id": 100}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := a.DB.Model(&one).Update("models", `["shared","omitted"]`).Error; err != nil {
+		t.Fatal(err)
+	}
 	shared := Group{Name: "shared", Strategy: "priority", InputPriceMicros: 123456, OutputPriceMicros: 4567890, Routes: []Route{{ChannelID: one.ID, Model: "shared", Weight: 7, Priority: 6}}}
 	alias := Group{Name: "personal-alias", Strategy: "weighted", Routes: []Route{{ChannelID: two.ID, Model: "custom-upstream", Weight: 9, Priority: 2}}}
-	for _, group := range []*Group{&shared, &alias} {
+	retired := Group{Name: "retired-alias", Routes: []Route{{ChannelID: one.ID, Model: "omitted", Weight: 1}}}
+	for _, group := range []*Group{&shared, &alias, &retired} {
 		response := call(h, "POST", "/api/groups", jsonString(group), cookie)
 		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), group) != nil {
 			t.Fatal("could not prepare existing route")
@@ -78,6 +82,13 @@ func TestGenerateModelsFromImportedChannels(t *testing.T) {
 	if err := a.DB.Preload("Routes").First(&savedAlias, alias.ID).Error; err != nil || !reflect.DeepEqual(savedAlias, alias) {
 		t.Fatalf("manual alias changed %+v %v", savedAlias, err)
 	}
+	if saved := loadOrderedGroup(t, a, retired.ID); len(saved.Routes) != 0 || saved.ActiveRouteID != 0 {
+		t.Fatalf("forced sync left an omitted model's route or manual selection: %+v", saved)
+	}
+	inventory := call(h, "GET", fmt.Sprintf("/api/channels/%d/model-tests/models", one.ID), "", cookie)
+	if inventory.Code != 200 || strings.Contains(inventory.Body.String(), `"omitted"`) {
+		t.Fatal("omitted model remained in testing after forced generation", inventory.Body.String())
+	}
 	var alpha Group
 	if err := a.DB.Preload("Routes").Where("name = ?", "alpha").First(&alpha).Error; err != nil || alpha.Strategy != "manual" || alpha.InputPriceMicros != 0 || len(alpha.Routes) != 1 || alpha.Routes[0].ChannelID != one.ID || alpha.Routes[0].Weight != 1 || alpha.ActiveRouteID != alpha.Routes[0].ID {
 		t.Fatal("new model defaults or route mapping incorrect")
@@ -96,7 +107,8 @@ func TestGenerateModelsFromImportedChannels(t *testing.T) {
 		t.Fatal("could not create gateway key")
 	}
 	response = call(h, "GET", "/v1/models", "", key.Token)
-	if response.Code != 200 || !strings.Contains(response.Body.String(), `"id":"alpha"`) || !strings.Contains(response.Body.String(), `"id":"beta"`) {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"id":"alpha"`) || !strings.Contains(response.Body.String(), `"id":"beta"`) ||
+		strings.Contains(response.Body.String(), `"id":"retired-alias"`) {
 		t.Fatal("generated models not exposed to gateway clients")
 	}
 	response = call(h, "POST", "/v1/chat/completions", `{"model":"alpha","messages":[{"role":"user","content":"hi"}]}`, key.Token)
@@ -136,6 +148,11 @@ func TestGenerateModelsPartialFailures(t *testing.T) {
 	if err := a.DB.Model(&failed).Update("models", `["stale"]`).Error; err != nil {
 		t.Fatal(err)
 	}
+	for _, channel := range []Channel{invalid, empty} {
+		if err := a.DB.Model(&channel).Update("models", `["known-good"]`).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	result := generateModelsForTest(t, h, cookie, good.ID, failed.ID, empty.ID, invalid.ID)
 	if result.CreatedModels != 1 || result.AddedRoutes != 1 || len(result.Failures) != 3 {
 		t.Fatalf("partial failures not reported %+v", result)
@@ -147,6 +164,12 @@ func TestGenerateModelsPartialFailures(t *testing.T) {
 	var stored Channel
 	if err := a.DB.First(&stored, failed.ID).Error; err != nil || stored.Models != `["stale"]` {
 		t.Fatal("failed synchronization destroyed existing model cache")
+	}
+	for _, channel := range []Channel{invalid, empty} {
+		inventory := call(h, "GET", fmt.Sprintf("/api/channels/%d/model-tests/models", channel.ID), "", cookie)
+		if inventory.Code != 200 || !strings.Contains(inventory.Body.String(), `"known-good"`) {
+			t.Fatal("invalid or empty synchronization overwrote the model list", inventory.Body.String())
+		}
 	}
 	stored = Channel{}
 	if err := a.DB.First(&stored, unselected.ID).Error; err != nil || stored.Models != "" {
@@ -196,6 +219,13 @@ func TestGenerateModelsRollsBackRoutingOnFailure(t *testing.T) {
 	}))
 	defer upstream.Close()
 	channel := createChannel(t, h, cookie, "channel", upstream.URL, "openai")
+	if err := a.DB.Model(&channel).Update("models", `["original"]`).Error; err != nil {
+		t.Fatal(err)
+	}
+	original := Group{Name: "original", Strategy: "priority", Routes: []Route{{ChannelID: channel.ID, Model: "original", Weight: 1}}}
+	if err := a.DB.Create(&original).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := a.DB.Exec(`CREATE TRIGGER reject_second_generated_route BEFORE INSERT ON routes WHEN NEW.model = 'model-b' BEGIN SELECT RAISE(ABORT, 'test failure'); END`).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +237,13 @@ func TestGenerateModelsRollsBackRoutingOnFailure(t *testing.T) {
 	if err := a.DB.Model(&Group{}).Count(&models).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DB.Model(&Route{}).Count(&routes).Error; err != nil || models != 0 || routes != 0 {
+	if err := a.DB.Model(&Route{}).Count(&routes).Error; err != nil || models != 1 || routes != 1 {
 		t.Fatal("failed generation left partial routing configuration")
+	}
+	var saved Channel
+	if err := a.DB.First(&saved, channel.ID).Error; err != nil || saved.Models != `["original"]` ||
+		!reflect.DeepEqual(loadOrderedGroup(t, a, original.ID).Routes, original.Routes) {
+		t.Fatal("failed generation did not restore the previous model list and routes")
 	}
 }
 

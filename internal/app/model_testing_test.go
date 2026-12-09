@@ -435,15 +435,28 @@ func TestModelTestingRemovalRollback(t *testing.T) {
 	if a.DB.Exec("CREATE TRIGGER reject_test_route_delete BEFORE DELETE ON routes BEGIN SELECT RAISE(ABORT, 'simulated failure'); END").Error != nil {
 		t.Fatal("seed failure")
 	}
-	w := call(h, "POST", fmt.Sprintf("/api/channels/%d/models/remove", channel.ID), jsonString(object{"models": []string{"bad"}, "revision": inventory.Revision}), cookie)
-	if w.Code != 500 {
-		t.Fatal("database failure hidden", w.Body.String())
-	}
-	a.DB.First(&saved, channel.ID)
-	var current Group
-	a.DB.Preload("Routes").First(&current, group.ID)
-	if saved.Models != `["bad"]` || current.ActiveRouteID != group.Routes[0].ID || len(current.Routes) != 1 {
-		t.Fatal("failed removal left partial changes")
+	path := fmt.Sprintf("/api/channels/%d", channel.ID)
+	edit := channelEditInput(saved)
+	edit["models"], edit["expected_models"] = []string{}, saved.Models
+	for _, request := range []struct {
+		method string
+		path   string
+		body   object
+	}{
+		{"POST", path + "/models/remove", object{"models": []string{"bad"}, "revision": inventory.Revision}},
+		{"PUT", path, edit},
+		{"PUT", path + "/models", object{"models": []string{"good"}, "revision": channelModelDiscoveryRevision(saved)}},
+	} {
+		w := call(h, request.method, request.path, jsonString(request.body), cookie)
+		if w.Code != 500 {
+			t.Fatal(request.path, "database failure hidden", w.Body.String())
+		}
+		a.DB.First(&saved, channel.ID)
+		var current Group
+		a.DB.Preload("Routes").First(&current, group.ID)
+		if saved.Models != `["bad"]` || current.ActiveRouteID != group.Routes[0].ID || len(current.Routes) != 1 {
+			t.Fatal(request.path, "failed removal left partial changes")
+		}
 	}
 }
 
@@ -539,9 +552,15 @@ func TestModelTestingInventoryAndRemoval(t *testing.T) {
 		t.Fatal("saved and routed models were not combined", inventory.Models)
 	}
 	w := call(h, "POST", base+"/model-tests/models", jsonString(object{"protocol": "openai", "key_channel_id": other.ID}), cookie)
-	var preview modelTestModels
+	var preview struct {
+		modelTestModels
+		LocalModels []string `json:"local_models"`
+	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || !slices.Contains(preview.Models, "remote") {
 		t.Fatal("selected-key model retrieval failed", w.Body.String())
+	}
+	if !reflect.DeepEqual(preview.LocalModels, inventory.Models) || preview.Revision != inventory.Revision {
+		t.Fatal("upstream-only models leaked into the local model list", w.Body.String())
 	}
 	var before Channel
 	a.DB.First(&before, channel.ID)
@@ -575,5 +594,30 @@ func TestModelTestingInventoryAndRemoval(t *testing.T) {
 	}
 	if w := call(h, "POST", base+"/models/remove", jsonString(object{"models": []string{"good"}, "revision": inventory.Revision}), cookie); w.Code != 409 {
 		t.Fatal("concurrent route edit was overwritten")
+	}
+}
+
+func TestRemoveTemporaryTestModelPreservesUninitializedChannelInventory(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"remote"}]}`)
+	}))
+	defer upstream.Close()
+	channel := createChannel(t, h, cookie, "uninitialized", upstream.URL, "openai")
+	base := fmt.Sprintf("/api/channels/%d", channel.ID)
+	preview := call(h, "POST", base+"/model-tests/models", `{"protocol":"openai"}`, cookie)
+	var inventory modelTestModels
+	if preview.Code != 200 || json.Unmarshal(preview.Body.Bytes(), &inventory) != nil || !slices.Contains(inventory.Models, "remote") {
+		t.Fatal("could not fetch temporary test model", preview.Body.String())
+	}
+	response := call(h, "POST", base+"/models/remove", jsonString(object{"models": []string{"remote"}, "revision": inventory.Revision}), cookie)
+	if response.Code != 200 {
+		t.Fatal(response.Body.String())
+	}
+	var current Channel
+	if err := a.DB.First(&current, channel.ID).Error; err != nil || current.Models != "" {
+		t.Fatal("removing a temporary test model initialized the saved inventory", current.Models, err)
 	}
 }

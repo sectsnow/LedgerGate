@@ -7,7 +7,7 @@ import KeyModelPicker from "./KeyModelPicker";
 import KeyRegionPicker from "./KeyRegionPicker";
 import KeyUsagePanel, { KeyBudgetStatus } from "./KeyUsagePanel";
 import { budgetMicros } from "./moneyInput";
-import { Button, Dialog, Empty, Field } from "./WorkspaceControls";
+import { Button, ConfirmDialog, Dialog, Empty, Field } from "./WorkspaceControls";
 import { date } from "./workspaceFormat";
 
 const money = (value: number | null) =>
@@ -30,6 +30,7 @@ export default function Keys({
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<Key | null>(null);
   const [usageKey, setUsageKey] = useState<Key | null>(null);
+  const [revoking, setRevoking] = useState<Key | null>(null);
   return (
     <>
       <div className="panel key-create">
@@ -134,14 +135,8 @@ export default function Keys({
                         </span>
                         <button
                           className="text-button danger"
-                          onClick={() => {
-                            if (
-                              confirm(
-                                `撤销密钥“${key.name}”？使用它的客户端将无法继续访问。`,
-                              )
-                            )
-                              run(() => api(`/keys/${key.id}`, "DELETE"));
-                          }}
+                          aria-haspopup="dialog"
+                          onClick={() => setRevoking(key)}
                         >
                           撤销
                         </button>
@@ -155,6 +150,14 @@ export default function Keys({
         )}
       </div>
       <ClientSetup keys={data.keys} groups={data.groups} channels={data.channels} />
+      {revoking && (
+        <ConfirmDialog title="撤销网关密钥" confirmLabel="撤销密钥" close={() => setRevoking(null)} onConfirm={async () => {
+          await api(`/keys/${revoking.id}`, "DELETE");
+          await run(() => Promise.resolve());
+        }}>
+          <p className="delete-description">确认撤销密钥“{revoking.name}”？使用此密钥的客户端将无法继续访问。</p>
+        </ConfirmDialog>
+      )}
       {usageKey && <Dialog title={`${usageKey.name} · 周期用量`} close={() => setUsageKey(null)}><KeyUsagePanel item={usageKey} /></Dialog>}
       {editing && <KeyControls item={editing} availableModels={data.groups.map(group => group.name)} close={() => setEditing(null)} saved={async () => { await run(async () => {}); }} />}
       {secret && (

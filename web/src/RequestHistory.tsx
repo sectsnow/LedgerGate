@@ -1,10 +1,11 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { Download, FileSearch, FileText, Search } from "lucide-react";
-import { api, protocolNames, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
+import { Download, FileSearch, FileText } from "lucide-react";
+import { api, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
 import RequestMetrics, { RequestStatusBadge } from "./RequestMetrics";
 import JsonBody from "./JsonBody";
 import { attemptStatusLabel, requestEndLabel } from "./requestEnd";
 import CopyButton from "./CopyButton";
+import { Badge, Pagination, ProtocolBadge, SearchInput } from "./WorkspaceControls";
 import { RequestIPLocations, RequestIPLookupToolbar, RequestIPLookupError } from "./RequestIPLocation";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
@@ -64,8 +65,13 @@ function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number
         </div>
         <RequestMetrics row={row} detail />
         {payload?.attempts.length ? <section className="request-attempts"><h3>上游尝试</h3><ol>{payload.attempts.map((attempt, index) => <li key={index}>
-          <div><strong>{attempt.channel_name || `渠道 #${attempt.channel_id}`}</strong><code>{attempt.model}</code><small>{protocolNames[attempt.protocol] || attempt.protocol}</small></div>
-          <span>{attemptStatusLabel(attempt.status, attempt.upstream_status)}{attempt.status > 0 && ` · ${seconds(attempt.duration_ms)}`}</span>
+          <div><strong>{attempt.channel_name || `渠道 #${attempt.channel_id}`}</strong><code className="model-identifier">{attempt.model}</code><ProtocolBadge protocol={attempt.protocol} /></div>
+          <div className="request-attempt-result">
+            {attempt.status > 0 ? <Badge status={attempt.status === 429 ? "limited" : attempt.status >= 400 ? "failed" : "ok"}>
+              {attemptStatusLabel(attempt.status, attempt.upstream_status)}
+            </Badge> : <span>{attemptStatusLabel(attempt.status, attempt.upstream_status)}</span>}
+            {attempt.status > 0 && <span>{seconds(attempt.duration_ms)}</span>}
+          </div>
           {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : <span className="financial-number">${(attempt.cost_micros/1e6).toFixed(6)}</span>}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
           {attempt.upstream_request_id && <div className="request-detail-id field-hint"><span>上游请求 ID：<code>{attempt.upstream_request_id}</code></span><CopyButton text={attempt.upstream_request_id} label={`复制第 ${index + 1} 次上游请求 ID`} /></div>}
           {attempt.error && <p className="form-error">{attempt.error}</p>}
@@ -108,7 +114,7 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
       const costKnown=!active(row) && row.cost_status!=="unknown";
       return <tr key={row.id}>
         <td>{new Date(row.started_at||row.created_at).toLocaleTimeString("zh-CN",{hour12:false,timeZone:"Asia/Shanghai"})}</td>
-        <td><strong title={row.model}>{row.model||"未指定模型"}</strong><small className="table-sub" title={row.channel_name}>{row.channel_name||"未选择渠道"}</small></td>
+        <td><strong className={row.model ? "model-identifier" : undefined} title={row.model}>{row.model||"未指定模型"}</strong><small className="table-sub" title={row.channel_name}>{row.channel_name||"未选择渠道"}</small></td>
         <td><RequestStatusBadge row={row} /></td>
         <td>{known ? (row.input_tokens+row.output_tokens).toLocaleString("zh-CN") : active(row) ? "等待用量" : "未提供"}</td>
         <td>{(row.duration_ms/1000).toFixed(2)} 秒</td>
@@ -158,7 +164,7 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
       <select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
         <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
       </select>
-      <div className="search"><Search size={16} /><input aria-label="搜索请求记录" placeholder="搜索 IP、模型、渠道、密钥或请求编号" value={draft} onChange={event => setDraft(event.target.value)} /></div>
+      <SearchInput aria-label="搜索请求记录" placeholder="搜索 IP、模型、渠道、密钥或请求编号" value={draft} onValueChange={setDraft} />
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
     <section className="request-history-panel">
@@ -166,8 +172,8 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
       <RequestIPLookupError />
       <RequestList key={String(summaryOnly)} rows={data?.items || []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} />
       <div className="request-pagination">
-        {summaryOnly && <><button className="secondary" disabled={page <= 1 || loading} onClick={() => setPage(current => current - 1)}>上一页</button><span>第 {page} 页 · 每页 50 条</span><button className="secondary" disabled={page * 50 >= (data?.total || 0) || loading} onClick={() => setPage(current => current + 1)}>下一页</button></>}
-        <span>每 2 秒自动刷新{loading ? " · 正在读取…" : ""}</span>
+        <span>{summaryOnly && "每页 50 条 · "}每 2 秒自动刷新{loading ? " · 正在读取…" : ""}</span>
+        {summaryOnly && <Pagination page={page} pageSize={50} total={data?.total ?? 0} disabled={loading} onPageChange={setPage} />}
       </div>
     </section>
   </RequestIPLocations>;

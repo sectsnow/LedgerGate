@@ -63,12 +63,12 @@ export default function RequestIPLocation({ ip }: { ip?: string }) {
   return <>
     <span className="request-metric request-client-ip" title="按可信代理配置识别的客户端 IP">
       <span className="request-metric-icon"><Network size={16} aria-hidden="true" /></span>
-      <span><small>请求 IP</small><strong className="request-ip-address"><code>{ip || "未记录"}</code></strong></span>
+      <span><small>请求 IP</small><strong className="request-ip-address"><code title={ip}>{ip || "未记录"}</code></strong></span>
     </span>
     <span className="request-metric request-client-location">
       <span className="request-metric-icon"><MapPin size={16} aria-hidden="true" /></span>
       <span><small>地区</small><strong>
-        {!ip ? "未记录" : location ? <span className="request-ip-place">{location}</span> : lookup ? <button className="text-button" type="button" disabled={!!lookup.loading.length} aria-label={`获取 ${ip} 的地区`} onClick={() => void lookup.lookup([ip])}>{loading ? "正在获取…" : "获取地区"}</button> : "未获取"}
+        {!ip ? "未记录" : location ? <span className="request-ip-place" title={location}>{location}</span> : lookup ? <button className="text-button" type="button" disabled={!!lookup.loading.length} aria-label={`获取 ${ip} 的地区`} onClick={() => void lookup.lookup([ip])}>{loading ? "正在获取…" : "获取地区"}</button> : "未获取"}
       </strong></span>
     </span>
   </>;

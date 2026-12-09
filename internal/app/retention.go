@@ -75,13 +75,15 @@ func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
 			return err
 		}
 		legacyStart := now.Add(-time.Duration(setting.RetentionDays) * 24 * time.Hour)
-		if err := tx.Where("julianday(created_at) < julianday(?)", legacyStart).Delete(&NotificationDelivery{}).Error; err != nil {
+		activeAlerts := tx.Model(&Account{}).Select("collection_alert_id").Where("collection_alert_id > 0")
+		if err := tx.Where("julianday(created_at) < julianday(?) AND (alert_id IS NULL OR alert_id NOT IN (?))", legacyStart, activeAlerts).Delete(&NotificationDelivery{}).Error; err != nil {
 			return err
 		}
-		for _, table := range []any{&Snapshot{}, &Alert{}} {
-			if err := tx.Where("julianday(created_at) < julianday(?)", legacyStart).Delete(table).Error; err != nil {
-				return err
-			}
+		if err := tx.Where("julianday(created_at) < julianday(?) AND id NOT IN (?)", legacyStart, activeAlerts).Delete(&Alert{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("julianday(created_at) < julianday(?)", legacyStart).Delete(&Snapshot{}).Error; err != nil {
+			return err
 		}
 		return tx.Where("expires_at < ?", now).Delete(&Session{}).Error
 	}); err != nil {

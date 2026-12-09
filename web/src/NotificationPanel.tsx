@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { Bell, ChevronLeft, ChevronRight, History, LoaderCircle, Mail, MessagesSquare, Pause, Pencil, Play, Plus, Send, Trash2, Webhook } from "lucide-react";
+import { Bell, History, LoaderCircle, Mail, MessagesSquare, Pause, Pencil, Play, Plus, Send, Trash2, Webhook } from "lucide-react";
 import { api, type AccountRow, type ActivityPage, type NotificationChannel, type NotificationDelivery } from "./api";
-import { Badge } from "./WorkspaceControls";
+import { Badge, ConfirmDialog, Pagination } from "./WorkspaceControls";
 import "./notifications.css";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
@@ -32,7 +32,7 @@ export default function NotificationPanel({ accounts, defaultRetries, dialog: Di
   useEffect(() => { const timer = window.setInterval(() => setRevision(value => value + 1), 30_000); return () => window.clearInterval(timer); }, []);
   const act = async (key: string, action: () => Promise<unknown>, success: string) => {
     setBusy(key); setError(""); setMessage("");
-    try { await action(); setMessage(success); setRemoving(null); }
+    try { await action(); setMessage(success); }
     catch (error) { setError((error as Error).message); }
     finally { setBusy(""); setRevision(value => value + 1); }
   };
@@ -59,7 +59,18 @@ export default function NotificationPanel({ accounts, defaultRetries, dialog: Di
     <p className="field-hint notification-note">暂停后不接收新告警，已排队的通知等待恢复。测试按钮会立即发送一条测试通知，暂停时也可测试。</p>
     </div>
     {editing && <NotificationForm channel={editing === "new" ? null : editing} accounts={accounts} defaultRetries={defaultRetries} dialog={Dialog} field={Field} close={() => setEditing(null)} saved={() => { setEditing(null); setMessage("通知渠道已保存"); setError(""); setRevision(value => value + 1); }} />}
-    {removing && <Dialog title="删除通知渠道" close={() => { if (!busy) setRemoving(null); }}><p>删除“{removing.name}”并取消其待发通知？历史投递记录会保留。</p>{error && <p className="form-error" role="alert">{error}</p>}<div className="form-footer"><button className="secondary" disabled={!!busy} onClick={() => setRemoving(null)}>取消</button><button className="destructive" disabled={!!busy} onClick={() => void act(`delete-${removing.id}`, () => api(`/notification-channels/${removing.id}`, "DELETE"), "通知渠道已删除")}>{busy ? "正在删除…" : "确认删除"}</button></div></Dialog>}
+    {removing && <ConfirmDialog title="删除通知渠道" confirmLabel="确认删除" close={() => setRemoving(null)} onConfirm={async () => {
+      setError("");
+      setMessage("");
+      try {
+        await api(`/notification-channels/${removing.id}`, "DELETE");
+        setMessage("通知渠道已删除");
+      } finally {
+        setRevision(value => value + 1);
+      }
+    }}>
+      <p>删除“{removing.name}”并取消其待发通知？历史投递记录会保留。</p>
+    </ConfirmDialog>}
     {history !== null && <DeliveryHistory channelID={history} channels={rows || []} dialog={Dialog} close={() => setHistory(null)} />}
   </section>;
 }
@@ -109,6 +120,6 @@ function DeliveryHistory({ channelID, channels, dialog: Dialog, close }: { chann
   return <Dialog title="通知投递记录" close={close}><div className="notification-history"><div className="notification-history-controls"><label>通知渠道<select value={selected} onChange={event => { setSelected(Number(event.target.value)); setPage(1); setValue(null); }}><option value={0}>全部渠道（含已删除）</option>{channels.map(row => <option value={row.id} key={row.id}>{row.name}</option>)}</select></label><button className="secondary" disabled={loading} onClick={() => setRevision(value => value + 1)}>{loading ? "正在刷新…" : "刷新记录"}</button></div>
     {error && <p className="form-error" role="alert">{error}</p>}
     {!value ? <div className="empty">{loading ? "正在读取…" : "暂无记录"}</div> : !value.items.length ? <div className="empty">暂无投递记录</div> : <div className="notification-history-list">{value.items.map(row => <article className="notification-history-entry" key={row.id}><div><strong>{row.title}</strong><Badge status={row.status}>{deliveryNames[row.status]}</Badge></div><p className="field-hint">{row.channel_name} · <NotificationTypeLabel type={row.channel_type} /> · 已尝试 {row.attempts} 次{row.alert_id === null && " · 手动测试"}</p><time dateTime={row.updated_at}>{date(row.updated_at)}</time>{row.error && <p className="card-error">{row.error}</p>}{row.status === "pending" && <p className="field-hint">下次尝试：{date(row.next_retry_at)}，暂停期间等待恢复。</p>}</article>)}</div>}
-    {value && <div className="notification-history-pagination"><span>共 {value.total} 条 · 第 {page} / {Math.max(1, Math.ceil(value.total / 20))} 页</span><div className="inline-actions"><button className="icon-button" aria-label="上一页" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft size={18} /></button><button className="icon-button" aria-label="下一页" disabled={loading || page * 20 >= value.total} onClick={() => setPage(page + 1)}><ChevronRight size={18} /></button></div></div>}
+    {value && <div className="notification-history-pagination"><span>共 {value.total} 条</span><Pagination page={page} pageSize={20} total={value.total} disabled={loading} onPageChange={setPage} /></div>}
   </div></Dialog>;
 }

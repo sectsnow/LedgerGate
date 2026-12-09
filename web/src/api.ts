@@ -185,6 +185,7 @@ export type GroupRuntime = {
 };
 export type Group = {
   id: number;
+  route_revision?: string;
   name: string;
   vendor: string;
   strategy: string;

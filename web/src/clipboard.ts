@@ -13,7 +13,8 @@ export async function copyText(text: string): Promise<void> {
   textarea.value = text;
   textarea.readOnly = true;
   textarea.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
-  const container = document.querySelector("dialog[open]") || document.body;
+  const dialogs = document.querySelectorAll('[data-slot="dialog-content"][data-state="open"]');
+  const container = dialogs[dialogs.length - 1] ?? document.body;
   container.append(textarea);
   try {
     textarea.focus();

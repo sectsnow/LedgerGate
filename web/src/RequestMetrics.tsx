@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { ArrowRight, BrainCircuit, ChevronRight, CircleAlert, Clock3, KeyRound, Radio, ReceiptText } from "lucide-react";
-import { protocolNames, type ChannelRow, type RequestLog } from "./api";
+import { ArrowRight, BrainCircuit, ChevronRight, CircleAlert, Clock3, Coins, FileInput, FileOutput, FileText, Gauge, HardDriveDownload, HardDriveUpload, KeyRound, Network, Percent, Radio, ReceiptText, Timer } from "lucide-react";
+import type { ChannelRow, RequestLog } from "./api";
 import type { DataTone } from "./themes";
 import { averageOutputTPS, requestTiming } from "./requestTiming";
 import { requestEndLabel } from "./requestEnd";
 import RequestIPLocation from "./RequestIPLocation";
-import { Badge } from "./WorkspaceControls";
+import { Badge, ProtocolBadge } from "./WorkspaceControls";
 import "./request-metrics.css";
 
 const exact = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -14,7 +14,12 @@ const duration = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false });
 
 function Metric({ icon, label, value, title, tone = "traffic" }: { icon?: ReactNode; label: string; value: ReactNode; title?: string; tone?: DataTone }) {
-  return <span className="request-metric" title={title} data-tone={tone}>{icon && <span className="request-metric-icon">{icon}</span>}<span><small>{label}</small><strong>{value}</strong></span></span>;
+  return (
+    <span className="request-metric" title={title} data-tone={tone}>
+      {icon && <span className="request-metric-icon" aria-hidden="true">{icon}</span>}
+      <span><small>{label}</small><strong>{value}</strong></span>
+    </span>
+  );
 }
 
 export function RequestStatusBadge({ row, showCode = false }: { row: RequestLog; showCode?: boolean }) {
@@ -28,11 +33,11 @@ export function RequestStatusBadge({ row, showCode = false }: { row: RequestLog;
   } else if (row.status === 0 && row.retry_at) {
     label = "等待重试";
   } else if (row.state !== "running" && row.status > 0) {
-    status = row.status >= 400 ? "failed" : "ok";
+    status = row.status === 429 ? "limited" : row.status >= 400 ? "failed" : "ok";
     label = row.status === 499 ? "客户端断开" : row.status >= 400 ? "失败" : "成功";
   }
   const title = row.status === 499 ? "客户端请求已取消或下游连接写入失败，不一定是用户主动取消；上游仍可能计费。" : undefined;
-  return <Badge status={status} title={title}>{label}{showCode && row.status > 0 && ` · ${row.status}`}</Badge>;
+  return <Badge status={status} title={title}>{label}{showCode && row.status > 0 && <code className="http-status-code">{row.status}</code>}</Badge>;
 }
 
 function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
@@ -107,43 +112,55 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
   const channelLabel = row.account_name && row.account_name !== channelName ? `${row.account_name} / ${channelName}` : channelName;
   const showRouting = row.routing_reason && (detail || !["按优先级选择可用成员", "按权重分配到此成员", "使用手动选定的成员", "备用亲和期内继续使用当前成员"].includes(row.routing_reason));
   const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : <><span className="financial-number">{money(row.cost_micros)}</span>{row.cost_status === "partial" && "（部分）"}</>;
+  const startedAt = row.started_at || row.created_at;
+  const started = date(startedAt);
+  const timeLabel = modern ? "开始时间" : "记录时间";
+  const keyName = row.key_name || (row.key_id ? `密钥 #${row.key_id} · 名称未记录` : "未记录密钥");
+  const requestMode = `${row.stream ? "流式 SSE" : "非流式"} · 尝试 ${row.attempts} 次`;
+  const metadata = <>
+    <Metric icon={<Clock3 size={16} />} label={timeLabel} value={<time dateTime={startedAt}>{started}</time>} title={`${timeLabel} ${started}`} />
+    <Metric icon={<KeyRound size={16} />} label="调用密钥" title={`调用密钥 ${keyName}`} value={<span className="request-context-key">{keyName}</span>} />
+    <RequestIPLocation ip={row.client_ip} />
+  </>;
   return (
     <article className={`request-log-card${small ? " request-log-compact" : ""}`} aria-label={`${row.model || "无模型"} 请求 ${row.request_id}`}>
       <div className="request-log-heading">
         <div className="request-log-chain">
-          <strong>{row.model || "无模型"}</strong><span className="badge">{protocolNames[row.protocol] || row.protocol || "未知协议"}</span>
+          <span className="request-log-symbol" aria-hidden="true"><Network size={16} /></span>
+          <strong className={row.model ? "model-identifier" : undefined} title={row.model || undefined}>{row.model || "无模型"}</strong>
+          <ProtocolBadge protocol={row.protocol}>
+            {!detail && <span className="request-protocol-mode" title={requestMode}>
+              {row.stream ? "SSE" : "非流式"}{row.attempts !== 1 && ` · ${row.attempts} 次`}
+            </span>}
+          </ProtocolBadge>
           {row.reasoning_effort && <span className="badge" data-tone="usage" title="请求的推理强度"><BrainCircuit size={14} aria-hidden="true" />{row.reasoning_effort}</span>}
           <ArrowRight size={16} className="request-chain-arrow" />
-          {row.upstream_protocol !== row.protocol && <span className="badge">{protocolNames[row.upstream_protocol] || row.upstream_protocol || "未记录协议"}</span>}
+          {row.upstream_protocol !== row.protocol && <ProtocolBadge protocol={row.upstream_protocol} fallback="未记录协议" />}
           <span className="badge request-channel" title={channelLabel}><span>{channelLabel}</span></span>
           {(detail || row.upstream_model !== row.model) && <code title={row.upstream_model}>{row.upstream_model || "未记录上游模型"}</code>}
+          {!detail && metadata}
         </div>
         <RequestStatusBadge row={row} showCode />
         {children}
       </div>
       <div className="request-log-metrics">
-        <Metric label="总耗时" value={duration(row.duration_ms)} />
-        <Metric label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
-        {!small && <Metric label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入，以下缓存数量已包含在总量中。" />}
-        {!small && <Metric label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />}
-        <Metric label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
-        <Metric tone="cost" label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
+        <Metric icon={<Timer size={16} />} label="总耗时" value={duration(row.duration_ms)} />
+        <Metric icon={<Radio size={16} />} label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
+        {!small && <>
+          <Metric tone="usage" icon={<FileInput size={16} />} label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入。" />
+          <Metric tone="usage" icon={<FileText size={16} />} label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />
+          <Metric tone="usage" icon={<HardDriveDownload size={16} />} label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />
+          <Metric tone="usage" icon={<Percent size={16} />} label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />
+          <Metric tone="usage" icon={<HardDriveUpload size={16} />} label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />
+          <Metric tone="usage" icon={<FileOutput size={16} />} label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />
+        </>}
+        <Metric icon={<Gauge size={16} />} label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
+        <Metric tone="cost" icon={<Coins size={16} />} label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
       </div>
-      <div className="request-log-context">
-        <Metric icon={<Clock3 size={16} />} label={modern ? "开始时间" : "记录时间"} value={date(row.started_at || row.created_at)} />
-        <Metric icon={<KeyRound size={16} />} label="调用密钥" title={row.key_name || undefined} value={<span className="request-context-key">{row.key_name || (row.key_id ? `密钥 #${row.key_id} · 名称未记录` : "未记录密钥")}</span>} />
-        <RequestIPLocation ip={row.client_ip} />
-        <Metric icon={<Radio size={16} />} label="请求方式" value={`${row.stream ? "流式 SSE" : "非流式"} · 尝试 ${row.attempts} 次`} />
-      </div>
-      {!small && <details className="request-cache-details" open={detail || undefined}>
-        <summary>缓存明细</summary>
-        <div className="request-cache-metrics">
-          <Metric label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />
-          <Metric label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />
-          <Metric label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />
-          <Metric label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />
-        </div>
-      </details>}
+      {detail && <div className="request-log-context">
+        {metadata}
+        <Metric icon={<Radio size={16} />} label="请求方式" value={requestMode} />
+      </div>}
       {detail && <dl className="request-detail-timings">
         <div><dt>首字节耗时</dt><dd>{timingValue(row.first_byte_ms, "等待响应")}</dd></div>
         <div title="从收到请求到收到首段正文、公开思考文本或工具内容；加密思考不等同于可见内容。"><dt>首内容</dt><dd>{timing.firstContentMS == null && !row.stream ? "不适用" : timingValue(timing.firstContentMS, "等待输出")}</dd></div>

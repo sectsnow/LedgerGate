@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { ChannelSelection } from "./ChannelBatch";
+import { SearchInput } from "./WorkspaceControls";
 export { channelModelNames } from "./channelModels";
 
 function splitModels(text: string): string[] {
@@ -35,15 +36,15 @@ export default function ChannelModelEditor({ models, change, disabled }: {
   return (
     <div className="channel-model-editor">
       <p className="field-hint">
-        填写上游支持的模型 ID，保存渠道后生效。这里管理渠道模型列表，已有转发关系在“模型路由”中调整。重新同步上游会替换此列表。
+        填写上游支持的模型 ID，保存渠道后生效。从列表移除的模型会在保存时一并移除该渠道的对应路由。
       </p>
       <div className="channel-model-toolbar">
-        <input
+        <SearchInput
           aria-label="搜索渠道模型"
           placeholder="搜索模型"
           value={search}
           onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
-          onChange={(event) => setSearch(event.target.value)}
+          onValueChange={setSearch}
         />
         <span>{visible.length} / {models.length} 个模型 · 已选 {selected.length}</span>
       </div>

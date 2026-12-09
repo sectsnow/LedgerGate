@@ -15,8 +15,15 @@ import (
 )
 
 func TestAutomaticChannelDisableRequiresConfirmedMissingGroup(t *testing.T) {
-	for _, kind := range []string{"newapi", "sub2api"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, scenario := range []struct {
+		name, kind string
+		legacy     bool
+	}{
+		{name: "newapi", kind: "newapi"},
+		{name: "sub2api", kind: "sub2api"},
+		{name: "legacy_sub2api", kind: "sub2api", legacy: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			a := testApp(t)
 			var missing atomic.Bool
 			var calls atomic.Int32
@@ -44,20 +51,20 @@ func TestAutomaticChannelDisableRequiresConfirmedMissingGroup(t *testing.T) {
 					if missing.Load() {
 						fmt.Fprint(w, `{"data":[{"id":8,"name":"active","rate_multiplier":0.1}]}`)
 					} else {
-						fmt.Fprint(w, `{"data":[{"id":7,"name":"gone","rate_multiplier":0.2},{"id":8,"name":"active","rate_multiplier":0.1}]}`)
+						fmt.Fprint(w, `{"data":[{"id":41,"name":"B007 GPT luna/terra 专用","rate_multiplier":0.18},{"id":8,"name":"active","rate_multiplier":0.1}]}`)
 					}
 				case "/api/v1/groups/rates":
 					fmt.Fprint(w, `{"data":{}}`)
 				case "/api/token/":
 					fmt.Fprint(w, `{"data":{"total":2,"items":[{"id":11,"group":"gone","key":"sk-***"},{"id":12,"group":"active","key":"sk-***"}]}}`)
 				case "/api/v1/keys":
-					fmt.Fprint(w, `{"data":{"total":2,"items":[{"id":11,"group_id":7,"group":null,"key":"sk-gone"},{"id":12,"group_id":8,"key":"sk-active"}]}}`)
+					fmt.Fprint(w, `{"data":{"total":2,"items":[{"id":11,"group_id":41,"group":{"name":"B007 GPT luna/terra 专用","rate_multiplier":0.18},"key":"sk-gone"},{"id":12,"group_id":8,"key":"sk-active"}]}}`)
 				default:
 					fmt.Fprint(w, `{"data":[]}`)
 				}
 			}))
 			defer server.Close()
-			account := Account{Name: kind, Kind: kind, BaseURL: server.URL, AuthMode: "token", Token: a.seal("account-token"), Enabled: true, QuotaPerUnit: 500000, IntervalSeconds: 300, Revision: 1}
+			account := Account{Name: scenario.name, Kind: scenario.kind, BaseURL: server.URL, AuthMode: "token", Token: a.seal("account-token"), Enabled: true, QuotaPerUnit: 500000, IntervalSeconds: 300, Revision: 1}
 			if err := a.DB.Create(&account).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -70,28 +77,58 @@ func TestAutomaticChannelDisableRequiresConfirmedMissingGroup(t *testing.T) {
 			h := a.Router()
 			cookie := loginForTest(t, h)
 			key := createGroup(t, h, cookie, []Channel{gone}, "priority")
-			collect := func() {
+			collect := func() rateSnapshot {
 				t.Helper()
 				checked, err := a.checkAccount(context.Background(), account.ID)
 				if err != nil || checked.Status != "ok" || checked.Warnings != "" {
 					t.Fatalf("collection failed: %v %+v", err, checked)
 				}
+				return readRateSnapshot(checked.Rates)
 			}
 			collect()
 			missing.Store(true)
-			collect()
+			firstMissing := collect()
 			var stored Channel
 			a.DB.First(&stored, gone.ID)
 			if !stored.Enabled || stored.AutoDisabledReason != "" {
 				t.Fatal("one missing group response disabled channel")
 			}
+			if scenario.legacy {
+				legacyRates := jsonString(object{"groups": firstMissing.Groups, "channels": firstMissing.Channels})
+				if err := a.DB.Model(&account).Update("rates", legacyRates).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := a.DB.Where("account_id = ? AND kind = ?", account.ID, "rates_changed").Delete(&Alert{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				legacyAlerts := []Alert{
+					{AccountID: account.ID, Kind: "rates_changed", Detail: "legacy plain text alert"},
+					{AccountID: account.ID, Kind: "rates_changed", Detail: rateChangesDetail([]rateChange{{GroupID: "41", Kind: "removed"}})},
+					{AccountID: account.ID, Kind: "rates_changed", Detail: rateChangesDetail([]rateChange{{GroupID: "41", Kind: "added"}})},
+					{AccountID: account.ID, Kind: "rates_changed", Detail: rateChangesDetail([]rateChange{{GroupID: "41", Kind: "removed"}})},
+					{AccountID: account.ID + 1, Kind: "rates_changed", Detail: rateChangesDetail([]rateChange{{GroupID: "41", Kind: "added"}})},
+				}
+				if err := a.DB.Create(&legacyAlerts).Error; err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario.kind == "sub2api" {
+				if err := a.DB.Where("account_id = ? AND kind = ?", account.ID, "rates_changed").Delete(&Alert{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			a.mu.Lock()
 			a.health[gone.ID] = channelState{Until: time.Now().Add(time.Hour)}
 			a.mu.Unlock()
-			collect()
+			confirmed := collect()
 			a.DB.First(&stored, gone.ID)
 			if stored.Enabled || !strings.Contains(stored.AutoDisabledReason, "连续两次") || stored.APIKey != gone.APIKey {
 				t.Fatal("confirmed missing group did not disable only the channel")
+			}
+			if scenario.kind == "sub2api" {
+				rate := confirmed.Channels[gone.ID].Multiplier
+				if rate == nil || *rate != 0.18 || len(confirmed.RemovedGroups) != 1 || !confirmed.RemovedGroups["41"] || !strings.Contains(stored.AutoDisabledReason, "分组已有移除记录") {
+					t.Fatal("explicit removal should disable the channel even with the old key multiplier")
+				}
 			}
 			var kept Channel
 			a.DB.First(&kept, active.ID)
@@ -115,7 +152,9 @@ func TestAutomaticChannelDisableRequiresConfirmedMissingGroup(t *testing.T) {
 				t.Fatal("automatically disabled channel still forwarded")
 			}
 			missing.Store(false)
-			collect()
+			if restored := collect(); len(restored.RemovedGroups) != 0 {
+				t.Fatal("available group should clear the old removal record")
+			}
 			a.DB.First(&stored, gone.ID)
 			if stored.Enabled {
 				t.Fatal("upstream recovery should not silently re-enable channel")
@@ -141,7 +180,7 @@ func TestAutomaticChannelDisableRequiresConfirmedMissingGroup(t *testing.T) {
 }
 
 func TestAutoDisableDoesNotTreatUnknownDataAsUnavailable(t *testing.T) {
-	for _, scenario := range []string{"first_collection", "previous_error", "previous_rates_failure", "group_still_available", "zero_rate", "orphan_with_rate", "auto_group", "empty_group", "unassigned_group", "unmatched_key", "changed_key", "changed_group", "manual_disable"} {
+	for _, scenario := range []string{"first_collection", "new_channel", "previous_error", "previous_rates_failure", "group_still_available", "zero_rate", "orphan_with_rate", "auto_group", "empty_group", "unassigned_group", "unmatched_key", "changed_key", "changed_group", "manual_disable"} {
 		t.Run(scenario, func(t *testing.T) {
 			a := testApp(t)
 			account := Account{Name: "test", Kind: "newapi", Status: "ok"}
@@ -158,6 +197,13 @@ func TestAutoDisableDoesNotTreatUnknownDataAsUnavailable(t *testing.T) {
 			switch scenario {
 			case "first_collection":
 				old.Groups = nil
+			case "new_channel":
+				lastCheck := channel.CreatedAt.Add(-time.Minute)
+				account.CheckedAt = &lastCheck
+				rate.Multiplier = floatPointer(0.18)
+				old.Channels[channel.ID], current.Channels[channel.ID] = rate, rate
+				old.RemovedGroups = map[string]bool{rate.GroupID: true}
+				current.RemovedGroups = old.RemovedGroups
 			case "previous_error":
 				account.Status = "error"
 			case "previous_rates_failure":
@@ -169,7 +215,7 @@ func TestAutoDisableDoesNotTreatUnknownDataAsUnavailable(t *testing.T) {
 				current.Channels[channel.ID] = rate
 			case "orphan_with_rate":
 				rate.Multiplier = floatPointer(0.2)
-				current.Channels[channel.ID] = rate
+				old.Channels[channel.ID], current.Channels[channel.ID] = rate, rate
 			case "auto_group":
 				rate.GroupID = "auto"
 				old.Channels[channel.ID], current.Channels[channel.ID] = rate, rate
@@ -243,7 +289,11 @@ func TestFailedRateCollectionDoesNotAutoDisable(t *testing.T) {
 			if err := a.DB.Create(&channel).Error; err != nil {
 				t.Fatal(err)
 			}
-			old := rateSnapshot{Groups: []upstreamRate{}, Channels: map[uint]channelRate{channel.ID: {upstreamRate: upstreamRate{GroupID: "gone", Group: "gone"}, Identity: channelRateIdentity(channel)}}}
+			old := rateSnapshot{
+				Groups:        []upstreamRate{},
+				Channels:      map[uint]channelRate{channel.ID: {upstreamRate: upstreamRate{GroupID: "gone", Group: "gone", Multiplier: floatPointer(0.18)}, Identity: channelRateIdentity(channel)}},
+				RemovedGroups: map[string]bool{"gone": true},
+			}
 			if err := a.DB.Model(&account).Update("rates", jsonString(old)).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -266,7 +316,11 @@ func TestAutomaticDisableRollsBackWithAlertFailure(t *testing.T) {
 	a.DB.Create(&account)
 	channel := Channel{AccountID: &account.ID, Enabled: true, APIKey: a.seal("sk-key")}
 	a.DB.Create(&channel)
-	snapshot := rateSnapshot{Groups: []upstreamRate{}, Channels: map[uint]channelRate{channel.ID: {upstreamRate: upstreamRate{GroupID: "gone", Group: "gone"}, Identity: channelRateIdentity(channel)}}}
+	snapshot := rateSnapshot{
+		Groups:        []upstreamRate{},
+		Channels:      map[uint]channelRate{channel.ID: {upstreamRate: upstreamRate{GroupID: "gone", Group: "gone", Multiplier: floatPointer(0.18)}, Identity: channelRateIdentity(channel)}},
+		RemovedGroups: map[string]bool{"gone": true},
+	}
 	account.Rates = jsonString(snapshot)
 	if err := a.DB.Callback().Create().Before("gorm:create").Register("test:auto_alert_failure", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*Alert); ok {
@@ -295,14 +349,15 @@ func TestChannelEditCannotOverwriteConcurrentAutomaticDisable(t *testing.T) {
 	cookie := loginForTest(t, h)
 	channel := createChannel(t, h, cookie, "original", "https://example.invalid", "openai")
 	var injected atomic.Bool
-	if err := a.DB.Callback().Update().Before("gorm:update").Register("test:concurrent_auto_disable", func(tx *gorm.DB) {
-		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Channel" && !injected.Swap(true) {
-			tx.AddError(tx.Exec("UPDATE channels SET enabled = ?, auto_disabled_reason = ? WHERE id = ?", false, "自动检测到分组缺失", channel.ID).Error)
+	if err := a.DB.Callback().Query().After("gorm:query").Register("test:concurrent_auto_disable", func(tx *gorm.DB) {
+		if loaded, ok := tx.Statement.Dest.(*Channel); ok && loaded.ID == channel.ID && !injected.Swap(true) {
+			// 模拟监控在读出编辑快照后独立提交停用结果。
+			tx.AddError(a.DB.Exec("UPDATE channels SET enabled = ?, auto_disabled_reason = ? WHERE id = ?", false, "自动检测到分组缺失", channel.ID).Error)
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer a.DB.Callback().Update().Remove("test:concurrent_auto_disable")
+	defer a.DB.Callback().Query().Remove("test:concurrent_auto_disable")
 	input := object{"name": "edited", "base_url": channel.BaseURL, "protocol": "openai", "enabled": true, "timeout_seconds": 120, "cooldown_seconds": 60}
 	response := call(h, "PUT", fmt.Sprintf("/api/channels/%d", channel.ID), jsonString(input), cookie)
 	if response.Code != 409 {

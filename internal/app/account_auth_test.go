@@ -50,6 +50,10 @@ func TestAccountTokenPairEditing(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	assertStoredTokens(t, a, 1, "access-0", "refresh-0")
+	rates := jsonString(rateSnapshot{Groups: []upstreamRate{{GroupID: "8"}}, RemovedGroups: map[string]bool{"41": true}})
+	if err := a.DB.Model(&Account{}).Where("id = ?", 1).Update("rates", rates).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"/api/accounts", "/api/accounts/1/history"} {
 		response := call(h, "GET", path, "", cookie)
 		if response.Code != 200 || strings.Contains(response.Body.String(), "access-0") || strings.Contains(response.Body.String(), "refresh-0") {
@@ -65,6 +69,10 @@ func TestAccountTokenPairEditing(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	assertStoredTokens(t, a, 1, "access-0", "refresh-0")
+	var saved Account
+	if err := a.DB.First(&saved, 1).Error; err != nil || saved.Rates != rates {
+		t.Fatal("renaming an account should preserve the collected rates")
+	}
 	input.RefreshToken = "refresh-unpaired"
 	if w := call(h, "PUT", "/api/accounts/1", jsonString(input), cookie); w.Code != 400 {
 		t.Fatal("unpaired refresh token accepted")
@@ -75,6 +83,27 @@ func TestAccountTokenPairEditing(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	assertStoredTokens(t, a, 1, "access-1", "refresh-1")
+	if err := a.DB.First(&saved, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	reset := readRateSnapshot(saved.Rates)
+	if reset.Groups != nil || reset.RemovedGroups == nil || len(reset.RemovedGroups) != 0 {
+		t.Fatal("replaced credentials should reset rate history without reloading old alerts")
+	}
+	if err := a.DB.Model(&Account{}).Where("id = ?", 1).Update("rates", rates).Error; err != nil {
+		t.Fatal(err)
+	}
+	input.Name, input.BaseURL, input.Token, input.RefreshToken = "edited", input.BaseURL+"/new-source", "access-1", "refresh-1"
+	if w := call(h, "PUT", "/api/accounts/1", jsonString(input), cookie); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if err := a.DB.First(&saved, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	reset = readRateSnapshot(saved.Rates)
+	if reset.Groups != nil || reset.RemovedGroups == nil || len(reset.RemovedGroups) != 0 {
+		t.Fatal("changing account source should reset rate history")
+	}
 	input.Token, input.RefreshToken = "access-only", ""
 	if w := call(h, "PUT", "/api/accounts/1", jsonString(input), cookie); w.Code != 200 {
 		t.Fatal(w.Body.String())

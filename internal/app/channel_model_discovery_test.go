@@ -11,6 +11,44 @@ import (
 	"testing"
 )
 
+func TestChannelModelDiscoveryPreservesSnapshotOnPartialResponse(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	var anthropicFailed atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "" {
+			if anthropicFailed.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprint(w, `{"data":[{"id":"anthropic-model"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"openai-model"}]}`)
+	}))
+	defer upstream.Close()
+	channel := createMultiProtocolChannel(t, h, cookie, upstream.URL, []string{"openai", "anthropic"})
+	if err := a.discoverModels(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var before Channel
+	if err := a.DB.First(&before, channel.ID).Error; err != nil || before.DiscoveredModels != `["anthropic-model","openai-model"]` {
+		t.Fatal("missing complete discovery snapshot", before.DiscoveredModels, err)
+	}
+
+	anthropicFailed.Store(true)
+	if err := a.discoverModels(context.Background()); err == nil {
+		t.Fatal("partial discovery reported success")
+	}
+	var after Channel
+	if err := a.DB.First(&after, channel.ID).Error; err != nil || after.ModelsSyncError == "" ||
+		after.DiscoveredModels != before.DiscoveredModels || after.ModelsBaseline != before.ModelsBaseline ||
+		after.ModelsCheckedAt == nil || !after.ModelsCheckedAt.Equal(*before.ModelsCheckedAt) {
+		t.Fatal("partial discovery changed the last complete snapshot or timestamp", after.DiscoveredModels, err)
+	}
+}
+
 func TestChannelModelDiscoveryBaselineAndAcknowledgement(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()

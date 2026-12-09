@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle, Play, Search, Square, Trash2 } from "lucide-react";
+import { LoaderCircle, Play, Square, Trash2 } from "lucide-react";
 import { api, protocolNames, type AccountRow, type ChannelRow, type Group } from "./api";
 import { ChannelSelection } from "./ChannelBatch";
 import { channelModelNames } from "./ChannelModelEditor";
 import { averageOutputTPS } from "./requestTiming";
+import { Badge, ConfirmDialog, MethodBadge, ProtocolBadge, SearchInput } from "./WorkspaceControls";
+import CopyButton from "./CopyButton";
 import "./model-tests.css";
 
 type Inventory = { models: string[]; revision: string; removed_routes?: number };
+type FetchedInventory = Inventory & { local_models?: string[] };
+type ModelRemoval = { channelID: number; channelName: string; revision: string; names: string[]; routes: number };
 type Result = {
   success: boolean; status: number; duration_ms: number; first_token_ms: number | null;
   first_content_ms: number | null;
@@ -21,8 +25,8 @@ const duration = (ms: number | null | undefined) => ms == null ? "—" : `${(ms 
 const count = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("zh-CN");
 const protocolStorageKey = "ledgergate-model-test-protocol";
 
-export default function ModelTests({ channels, accounts, groups, changed }: {
-  channels: ChannelRow[]; accounts: AccountRow[]; groups: Group[]; changed: () => Promise<void>;
+export default function ModelTests({ channels, accounts, groups, revision, changed }: {
+  channels: ChannelRow[]; accounts: AccountRow[]; groups: Group[]; revision: number; changed: () => Promise<void>;
 }) {
   const [accountID, setAccountID] = useState("");
   const [selectedChannelID, setChannelID] = useState(channels[0]?.channel.id || 0);
@@ -41,42 +45,60 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
   const [maxTokens, setMaxTokens] = useState(512);
   const [limitField, setLimitField] = useState("max_completion_tokens");
   const [inventory, setInventory] = useState<Inventory>({ models: [], revision: "" });
-  const [models, setModels] = useState<string[]>([]);
+  const [fetchedModels, setFetchedModels] = useState<string[] | null>(null);
+  const models = fetchedModels ?? inventory.models;
   const [selected, setSelected] = useState(new Set<string>());
   const [rows, setRows] = useState<Record<string, Row>>({});
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [busy, setBusy] = useState<"loading" | "testing" | "removing" | null>("loading");
   const [message, setMessage] = useState("");
+  const [removal, setRemoval] = useState<ModelRemoval | null>(null);
   const action = useRef<AbortController | null>(null);
+  const lastLoad = useRef<{ channelID: number; revision: number } | null>(null);
   const filteredChannels = channels.filter(row => !accountID || (accountID === "direct" ? row.channel.account_id == null : row.channel.account_id === Number(accountID)));
   const channel = (filteredChannels.find(row => row.channel.id === selectedChannelID) || filteredChannels[0])?.channel;
   const channelID = channel?.id || 0;
-  const channelExists = channel?.id;
   useEffect(() => {
+    const channelChanged = lastLoad.current?.channelID !== channelID;
+    if (!channelChanged && (busy || lastLoad.current?.revision === revision)) return;
+    lastLoad.current = { channelID, revision };
     const controller = new AbortController();
     action.current?.abort(); action.current = controller;
-    setChannelID(channelExists || 0); setKeyChoice("saved"); setKey(""); setFilter("all");
-    setRows({}); setModels([]); setSelected(new Set()); setMessage("");
-    setInventory({ models: [], revision: "" }); setBusy("loading");
-    if (channelExists) {
-      api<Inventory>(`/channels/${channelExists}/model-tests/models`, "GET", undefined, controller.signal)
-        .then(value => { if (!controller.signal.aborted) { setInventory(value); setModels(value.models); setSelected(new Set(value.models)); } })
-        .catch(error => { if (!controller.signal.aborted) setMessage(error.message); })
-        .finally(() => { if (!controller.signal.aborted) setBusy(null); });
-    } else setBusy(null);
-    return () => controller.abort();
-  }, [channelExists]);
-  useEffect(() => () => action.current?.abort(), []);
+    setMessage("");
+    if (channelChanged) {
+      setChannelID(channelID); setKeyChoice("saved"); setKey(""); setFilter("all");
+      setRows({}); setFetchedModels(null); setSelected(new Set());
+      setInventory({ models: [], revision: "" });
+    }
+    if (!channelID) { setBusy(null); return; }
+    setBusy("loading");
+    api<Inventory>(`/channels/${channelID}/model-tests/models`, "GET", undefined, controller.signal)
+      .then(value => {
+        if (controller.signal.aborted) return;
+        const names = new Set(value.models);
+        setInventory(value);
+        setFetchedModels(null);
+        setSelected(previous => channelChanged ? names : new Set([...previous].filter(name => names.has(name))));
+        setRows(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => names.has(name))));
+        setFilter("all");
+      })
+      .catch(error => { if (!controller.signal.aborted) setMessage(error.message); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(null); });
+  }, [busy, channelID, revision]);
+  useEffect(() => () => {
+    action.current?.abort();
+    lastLoad.current = null;
+  }, []);
 
   function resetResults() { setRows({}); setMessage(""); }
   function keyInput() {
     return keyChoice === "custom" ? { api_key: key.trim(), protocol }
       : { key_channel_id: keyChoice === "saved" ? 0 : Number(keyChoice), protocol };
   }
-  function changeKey(value: string) {
-    setKeyChoice(value); setKey(""); resetResults();
-    setModels(inventory.models); setSelected(new Set(inventory.models));
+  function resetModelList() {
+    resetResults();
+    setFetchedModels(null); setSelected(new Set(inventory.models)); setFilter("all");
   }
   const validKey = keyChoice !== "custom" || !!key.trim();
   const visible = models.filter(model => model.toLowerCase().includes(search.trim().toLowerCase()) && (filter === "all" || rows[model]?.state === filter));
@@ -96,8 +118,10 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
     const controller = new AbortController(); action.current = controller;
     setBusy("loading"); setMessage("");
     try {
-      const value = await api<Inventory>(`/channels/${channelID}/model-tests/models`, "POST", keyInput(), controller.signal);
-      setInventory(value); setModels(value.models); setSelected(new Set(value.models)); setRows({}); setFilter("all");
+      const value = await api<FetchedInventory>(`/channels/${channelID}/model-tests/models`, "POST", keyInput(), controller.signal);
+      if (controller.signal.aborted) return;
+      if (value.local_models) setInventory({ models: value.local_models, revision: value.revision });
+      setFetchedModels(value.models); setSelected(new Set(value.models)); setRows({}); setFilter("all");
       setMessage(`已获取 ${value.models.length} 个模型，仅更新测试列表。`);
     } catch (error) { if (!controller.signal.aborted) setMessage((error as Error).message); }
     finally { if (action.current === controller) setBusy(null); }
@@ -132,25 +156,34 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
       }
     }
   }
-  async function remove(names: string[]) {
+  function requestRemoval(names: string[]) {
     if (busy || !channel || !names.length || !inventory.revision) return;
-    const affected = groups.flatMap(group => group.routes.filter(route => route.channel_id === channelID && names.includes(route.model)));
-    if (!confirm(`从渠道“${channel.name}”移除 ${names.length} 个模型和 ${affected.length} 条对应路由？\n${names.slice(0, 5).join("、")}${names.length > 5 ? "…" : ""}\n若移除当前手动路由，需要重新选择路由才能转发。其他渠道和上游站点的模型不受影响。`)) return;
+    const routes = groups.flatMap(group => group.routes.filter(route => route.channel_id === channelID && names.includes(route.model))).length;
+    setRemoval({ channelID, channelName: channel.name, revision: inventory.revision, names, routes });
+  }
+  async function remove(target: ModelRemoval) {
+    if (channelID !== target.channelID || inventory.revision !== target.revision) {
+      throw new Error("渠道或模型列表已更新，请关闭弹窗后重新选择。");
+    }
+    const { names } = target;
     const controller = new AbortController(); action.current = controller;
     setBusy("removing"); setMessage("");
     try {
-      const value = await api<Inventory>(`/channels/${channelID}/models/remove`, "POST", { models: names, revision: inventory.revision }, controller.signal);
-      setInventory(value); setModels(previous => previous.filter(name => !names.includes(name)));
+      const value = await api<Inventory>(`/channels/${target.channelID}/models/remove`, "POST", { models: names, revision: target.revision }, controller.signal);
+      if (controller.signal.aborted) return;
+      setInventory(value); setFetchedModels(previous => previous?.filter(name => !names.includes(name)) ?? null);
       setSelected(previous => new Set([...previous].filter(name => !names.includes(name))));
       setRows(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => !names.includes(name))));
       setMessage(`已从当前渠道移除 ${names.length} 个模型和 ${value.removed_routes || 0} 条路由。`);
       try { await changed(); } catch { setMessage("移除已完成，其他页面刷新失败，请点击刷新。"); }
-    } catch (error) { if (!controller.signal.aborted) setMessage((error as Error).message); }
+    } catch (error) { if (!controller.signal.aborted) throw error; }
     finally { if (action.current === controller) setBusy(null); }
   }
   if (!channels.length) return <div className="panel empty"><p>请先添加转发渠道，再测试对应模型。</p></div>;
   return <div className="model-tests">
-    <section className="panel model-test-controls" aria-label="模型测试设置">
+    <section className="panel" aria-label="模型测试设置">
+      <div className="panel-heading"><h2>测试配置</h2><div className="inline-actions"><MethodBadge method="POST" /><ProtocolBadge protocol={protocol} /></div></div>
+      <div className="model-test-controls">
       <div className="model-test-fields">
         <label className="field">上游账户<select aria-label="测试上游账户" value={accountID} disabled={!!busy} onChange={event => setAccountID(event.target.value)}>
           <option value="">全部账户</option>
@@ -168,20 +201,20 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
             {accounts.find(row => row.account.id === channel.account_id)?.account.name || "直连"} / {channel.name}（{modelCount} 个模型）{channel.enabled ? "" : "（已停用）"}
           </option>;
         })}</select></label>
-        <label className="field">API Key<select aria-label="API Key" value={keyChoice} disabled={!!busy || !channel} onChange={event => changeKey(event.target.value)}>
+        <label className="field">API Key<select aria-label="API Key" value={keyChoice} disabled={!!busy || !channel} onChange={event => { setKeyChoice(event.target.value); setKey(""); resetModelList(); }}>
           <option value="saved">当前渠道已保存 Key{channel?.upstream_key_id ? ` #${channel.upstream_key_id}` : ""}</option>
           {channels.filter(row => row.has_key && row.channel.id !== channelID && row.channel.base_url === channel?.base_url).map(row => <option key={row.channel.id} value={row.channel.id}>{row.channel.name} 的 Key</option>)}
           <option value="custom">临时输入 Key</option>
         </select></label>
         <label className="field">请求协议<select aria-label="请求协议" value={protocol} disabled={!!busy} onChange={event => {
           const value = event.target.value;
-          setProtocol(value); resetResults();
+          setProtocol(value); resetModelList();
           try { localStorage.setItem(protocolStorageKey, value); } catch { /* 存储不可用时仍保留当前页面的选择。 */ }
         }}>
           {Object.entries(protocolNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
         <label className="field model-test-prompt">测试内容<input value={prompt} maxLength={4096} disabled={!!busy} onChange={event => { setPrompt(event.target.value); resetResults(); }} /></label>
-        {keyChoice === "custom" && <label className="field model-test-secret">临时 API Key<input type="password" autoComplete="off" placeholder="仅用于本次测试，不保存" value={key} maxLength={8192} disabled={!!busy} onChange={event => { setKey(event.target.value); resetResults(); }} /></label>}
+        {keyChoice === "custom" && <label className="field model-test-secret">临时 API Key<input type="password" autoComplete="off" placeholder="仅用于本次测试，不保存" value={key} maxLength={8192} disabled={!!busy} onChange={event => { setKey(event.target.value); resetModelList(); }} /></label>}
       </div>
       <div className="model-test-actions">
         <label className="checkbox"><input type="checkbox" checked={stream} disabled={!!busy} onChange={event => { setStream(event.target.checked); resetResults(); }} />流式</label>
@@ -197,14 +230,15 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
         </select></label>
       </details>}
       <p className="field-hint">按所选协议直接测试指定渠道和 Key，仅支持文本模型。测试可能产生上游费用，用量和费用估算计入统计，实际费用以上游账单为准。使用当前渠道 Key 且模型只有一条匹配路由时，按该路由的价格估算。测试结果暂存于当前页面。</p>
+      </div>
     </section>
     {message && <p className="notice" role="status">{message}</p>}
     <section className="panel" aria-label="模型测试结果">
       <div className="list-toolbar model-test-toolbar">
-        <div className="search"><Search size={15} /><input aria-label="搜索测试模型" placeholder="搜索模型" value={search} onChange={event => setSearch(event.target.value)} /></div>
+        <SearchInput aria-label="搜索测试模型" placeholder="搜索模型" value={search} onValueChange={setSearch} />
         <select aria-label="筛选测试结果" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">全部（{models.length}）</option><option value="passed">通过（{passed}）</option><option value="failed">失败（{failed.length}）</option></select>
         <button className="secondary" disabled={!!busy || !failed.length} onClick={() => setSelected(new Set(failed))}>勾选失败项</button>
-        <button className="secondary danger" disabled={!!busy || !selected.size || !inventory.revision} onClick={() => void remove(models.filter(name => selected.has(name)))}><Trash2 size={14} />移除所选（{selected.size}）</button>
+        <button className="secondary danger" aria-haspopup="dialog" disabled={!!busy || !selected.size || !inventory.revision} onClick={() => requestRemoval(models.filter(name => selected.has(name)))}><Trash2 size={14} />移除所选（{selected.size}）</button>
         <span className="field-hint" role="status">{busy === "loading" ? "正在获取模型…" : `通过 ${passed} · 失败 ${failed.length} · 已选 ${selected.size}`}</span>
       </div>
       <div className="table-scroll model-test-table"><table>
@@ -212,15 +246,20 @@ export default function ModelTests({ channels, accounts, groups, changed }: {
         <tbody>{visible.map(name => {
           const row = rows[name]; const result = row?.result; const text = row?.error || result?.error || result?.text;
           const speed = averageOutputTPS(result?.output_tokens, result?.duration_ms)?.toFixed(1) ?? "—";
-          return <tr key={name}><td><input type="checkbox" aria-label={`选择测试模型 ${name}`} checked={selected.has(name)} disabled={!!busy} onChange={event => toggle([name], event.target.checked)} /></td><td><code>{name}</code></td>
-            <td><span className={`badge ${row?.state === "passed" ? "ok" : row?.state === "failed" ? "failed" : row?.state === "running" ? "pending" : ""}`}>{row?.state === "running" && <LoaderCircle size={13} className="spin" aria-hidden="true" />}{row ? stateNames[row.state] : "未测试"}{result?.status ? ` · ${result.status}` : ""}</span></td>
+          return <tr key={name} className={selected.has(name) ? "selected" : undefined}><td><input type="checkbox" aria-label={`选择测试模型 ${name}`} checked={selected.has(name)} disabled={!!busy} onChange={event => toggle([name], event.target.checked)} /></td><td><code className="model-identifier">{name}</code></td>
+            <td>{row ? <Badge status={result?.status === 429 ? "limited" : row.state === "passed" ? "ok" : row.state === "failed" ? "failed" : row.state === "cancelled" ? "cancelled" : "pending"}>{row.state === "running" && <LoaderCircle size={13} className="spin" aria-hidden="true" />}{stateNames[row.state]}{result?.status ? <code className="http-status-code">{result.status}</code> : null}</Badge> : <span className="badge">未测试</span>}</td>
             <td>{duration(result?.first_token_ms)}</td><td>{duration(result?.first_content_ms)}</td><td>{duration(result?.duration_ms)}</td><td>{count(result?.input_tokens)}</td><td>{count(result?.output_tokens)}</td><td>{speed}</td><td>{count(result?.cache_read_tokens)} / {count(result?.cache_write_tokens)}</td>
             <td className="financial-number amount-column" title={result?.cost_warning || undefined}>{!result ? "—" : result.cost_status === "estimated" ? `$${(result.cost_micros / 1e6).toFixed(6)}` : "无法估算"}</td>
-            <td className="model-test-response">{text ? <details><summary className={row?.state === "failed" ? "form-error" : ""}>{text.slice(0, 80)}{text.length > 80 ? "…" : ""}</summary><pre>{text}</pre></details> : "—"}{[result?.usage_warning, result?.cost_warning, result?.tracking_warning].filter((warning, index, all) => warning && all.indexOf(warning) === index).map(warning => <small key={warning}>{warning}</small>)}</td>
-            <td><div className="inline-actions"><button className="text-button" disabled={!ready || !validTest} onClick={() => void test([name])}>测试</button><button className="text-button danger" disabled={!!busy || !inventory.revision} onClick={() => void remove([name])}>移除</button></div></td>
+            <td className="model-test-response">{text ? <details><summary className={row?.state === "failed" ? "form-error" : ""}>{text.slice(0, 80)}{text.length > 80 ? "…" : ""}</summary><div className="code-actions"><CopyButton text={text} label={`复制 ${name} 的响应`} /></div><pre>{text}</pre></details> : "—"}{[result?.usage_warning, result?.cost_warning, result?.tracking_warning].filter((warning, index, all) => warning && all.indexOf(warning) === index).map(warning => <small key={warning}>{warning}</small>)}</td>
+            <td><div className="inline-actions"><button className="text-button" disabled={!ready || !validTest} onClick={() => void test([name])}>测试</button><button className="text-button danger" aria-haspopup="dialog" disabled={!!busy || !inventory.revision} onClick={() => requestRemoval([name])}>移除</button></div></td>
           </tr>;
         })}{!visible.length && <tr><td colSpan={13}><p className="empty-routes">{busy === "loading" ? "正在读取模型…" : !channel ? "该账户暂无渠道，请选择其他账户或先添加渠道。" : models.length ? "没有符合条件的模型" : "暂无模型，可点击“获取模型”读取所选 Key 可用的模型。"}</p></td></tr>}</tbody>
       </table></div>
     </section>
+    {removal && <ConfirmDialog title="移除渠道模型" confirmLabel={`移除 ${removal.names.length} 个模型`} close={() => setRemoval(null)} disabled={!!busy} onConfirm={() => remove(removal)}>
+      <p className="delete-description">确认从渠道“{removal.channelName}”移除 {removal.names.length} 个模型和 {removal.routes} 条对应路由？</p>
+      <ul className="channel-batch-targets">{removal.names.map(name => <li key={name}>{name}</li>)}</ul>
+      <p className="field-hint">移除当前手动路由后，需要重新选择路由才能转发。</p>
+    </ConfirmDialog>}
   </div>;
 }

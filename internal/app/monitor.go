@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -395,10 +394,24 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 		account.Status = "low"
 	}
 	var autoDisabled []uint
-	err = a.DB.Transaction(func(tx *gorm.DB) error {
+	recovering := account.Status != "error" && (previous.CollectionFailureAt != nil || previous.Status == "error")
+	legacyFailure := previous.Status == "error" && previous.CollectionFailureAt == nil
+	serializingCollectionAlert := recovering || account.Status == "error" && (previous.CollectionAlertID != 0 || legacyFailure)
+	if serializingCollectionAlert {
+		// 等待正在发送的通知落库，再更新故障详情或确定恢复接收渠道。
+		a.notificationMu.Lock()
+	}
+	err = a.DB.WithContext(parent).Transaction(func(tx *gorm.DB) error {
 		updates := map[string]any{"balance": account.Balance, "used": account.Used, "today_used": account.TodayUsed, "today_date": account.TodayDate, "status": account.Status, "last_error": account.LastError, "rates": account.Rates, "subscriptions": account.Subscriptions, "announcements": account.Announcements, "warnings": account.Warnings, "checked_at": account.CheckedAt, "next_check_at": account.NextCheckAt, "token": account.Token, "refresh_token": account.RefreshToken, "cookie": account.Cookie, "user_id": account.UserID}
 		updates["today_collected_at"] = account.TodayCollectedAt
 		updates["collection_state"] = account.CollectionState
+		if account.Status == "error" || recovering {
+			if err := recordCollectionAlert(tx, &account, previous, now); err != nil {
+				return err
+			}
+			updates["collection_failure_at"] = account.CollectionFailureAt
+			updates["collection_alert_id"] = account.CollectionAlertID
+		}
 		if collectedRates != nil && previous.Rates != account.Rates {
 			if err := appendCollectionEvent(tx, account.ID, "rates", "ok", "已采集新的倍率或分组快照，检查关联报价"); err != nil {
 				return err
@@ -415,7 +428,7 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 			return err
 		}
 		if account.Status == "error" {
-			return emitAlert(tx, account, "monitor_error", "账户采集异常", account.LastError)
+			return nil
 		}
 		if collectedRates != nil {
 			var disableErr error
@@ -429,13 +442,8 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 				return err
 			}
 		}
-		if previous.Status == "error" {
-			if err := emitAlert(tx, account, "recovered", "账户采集已恢复", "已重新获取账户余额"); err != nil {
-				return err
-			}
-		}
 		if changes := changedRates(previous.Rates, account.Rates); len(changes) > 0 {
-			if err := emitAlert(tx, account, "rates_changed", "上游倍率发生变化", rateChangesDetail(changes)); err != nil {
+			if err := emitRateChanges(tx, account, changes); err != nil {
 				return err
 			}
 		}
@@ -477,6 +485,9 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 		}
 		return nil
 	})
+	if serializingCollectionAlert {
+		a.notificationMu.Unlock()
+	}
 	if err == nil && len(autoDisabled) > 0 {
 		a.mu.Lock()
 		for _, id := range autoDisabled {
@@ -491,6 +502,94 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 		}
 	}
 	return &account, err
+}
+
+func recordCollectionAlert(tx *gorm.DB, account *Account, previous Account, now time.Time) error {
+	if account.CollectionFailureAt == nil {
+		failureAt := now
+		if previous.Status == "error" {
+			if previous.CheckedAt != nil {
+				failureAt = *previous.CheckedAt
+			}
+			var alert Alert
+			lastRecovery := tx.Model(&Alert{}).Select("COALESCE(MAX(id), 0)").Where("account_id = ? AND kind = ?", account.ID, "recovered")
+			activeDeliveries := tx.Model(&NotificationDelivery{}).Select("alert_id").Where("alert_id IS NOT NULL AND status IN ?", []string{"sent", "pending"})
+			err := tx.Where("account_id = ? AND kind = ? AND id > (?) AND id IN (?)",
+				account.ID, "monitor_error", lastRecovery, activeDeliveries).Order("id DESC").First(&alert).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if err == nil {
+				account.CollectionAlertID = alert.ID
+			}
+		}
+		account.CollectionFailureAt = &failureAt
+		if account.Status == "error" && previous.Status != "error" {
+			return createLocalCollectionAlert(tx, *account, "monitor_error", "账户采集异常", account.LastError, now)
+		}
+	}
+	if account.Status == "error" {
+		if account.CollectionAlertID == 0 {
+			alert := Alert{AccountID: account.ID, Kind: "monitor_error", Title: account.Name + " · 账户采集异常", Detail: collectionFailureDetail(*account.CollectionFailureAt, account.LastError)}
+			var setting Setting
+			if err := tx.First(&setting, 1).Error; err != nil {
+				return err
+			}
+			if err := queueAlert(tx, setting, &alert, false); err != nil {
+				return err
+			}
+			account.CollectionAlertID = alert.ID
+			return nil
+		}
+		return tx.Model(&Alert{}).Where("id = ?", account.CollectionAlertID).Update("detail", collectionFailureDetail(*account.CollectionFailureAt, account.LastError)).Error
+	}
+
+	if account.CollectionAlertID != 0 {
+		var deliveries []NotificationDelivery
+		if err := tx.Where("alert_id = ?", account.CollectionAlertID).Find(&deliveries).Error; err != nil {
+			return err
+		}
+		recipients := []uint{}
+		for _, delivery := range deliveries {
+			if delivery.Status == "sent" {
+				recipients = append(recipients, delivery.ChannelID)
+				continue
+			}
+			if delivery.Status == "pending" {
+				if err := tx.Model(&NotificationDelivery{}).Where("id = ?", delivery.ID).Updates(object{"status": "cancelled", "error": "账户采集已恢复"}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if err := updateAlertDelivery(tx, account.CollectionAlertID); err != nil {
+			return err
+		}
+		if len(recipients) > 0 {
+			var setting Setting
+			if err := tx.First(&setting, 1).Error; err != nil {
+				return err
+			}
+			alert := Alert{AccountID: account.ID, Kind: "recovered", Title: account.Name + " · 账户采集已恢复", Detail: "已重新获取账户余额"}
+			if err := queueAlert(tx, setting, &alert, false, recipients...); err != nil {
+				return err
+			}
+		} else if err := createLocalCollectionAlert(tx, *account, "recovered", "账户采集已恢复", "已重新获取账户余额", now); err != nil {
+			return err
+		}
+	} else if err := createLocalCollectionAlert(tx, *account, "recovered", "账户采集已恢复", "已重新获取账户余额", now); err != nil {
+		return err
+	}
+	account.CollectionFailureAt, account.CollectionAlertID = nil, 0
+	return nil
+}
+
+func collectionFailureDetail(firstFailure time.Time, latestError string) string {
+	location := time.FixedZone("Asia/Shanghai", 8*60*60)
+	return "首次失败时间：" + firstFailure.In(location).Format("2006-01-02 15:04:05") + "（北京时间）\n最近错误：" + latestError
+}
+
+func createLocalCollectionAlert(tx *gorm.DB, account Account, kind, title, detail string, now time.Time) error {
+	return tx.Create(&Alert{AccountID: account.ID, Kind: kind, Title: account.Name + " · " + title, Detail: detail, Delivery: "local", CreatedAt: now}).Error
 }
 
 func subscriptionIssues(value any, now time.Time, options ...RuntimeOptions) []Alert {
@@ -542,19 +641,24 @@ func emitAlert(tx *gorm.DB, account Account, kind, title, detail string) error {
 	if cooling && kind != "rates_changed" && kind != "announcement" {
 		return nil
 	}
-	if !cooling {
-		state.AccountID, state.Kind, state.LastEmitted = account.ID, kind, time.Now()
-		if err := tx.Save(&state).Error; err != nil {
-			return err
-		}
-	}
 	alert := Alert{AccountID: account.ID, Kind: kind, Title: account.Name + " · " + title, Detail: detail}
-	return queueAlert(tx, setting, alert, cooling)
+	if err := queueAlert(tx, setting, &alert, cooling); err != nil {
+		return err
+	}
+	if cooling || kind == "rates_changed" && alert.Delivery != "pending" {
+		return nil
+	}
+	state.AccountID, state.Kind, state.LastEmitted = account.ID, kind, alert.CreatedAt
+	return tx.Save(&state).Error
 }
 
-func queueAlert(tx *gorm.DB, setting Setting, alert Alert, cooling bool) error {
+func queueAlert(tx *gorm.DB, setting Setting, alert *Alert, cooling bool, channelIDs ...uint) error {
 	channels := []NotificationChannel{}
-	if err := tx.Where("enabled = ?", true).Order("id").Find(&channels).Error; err != nil {
+	query := tx.Where("enabled = ?", true).Order("id")
+	if len(channelIDs) > 0 {
+		query = query.Where("id IN ?", channelIDs)
+	}
+	if err := query.Find(&channels).Error; err != nil {
 		return err
 	}
 	recipients := []NotificationChannel{}
@@ -573,7 +677,7 @@ func queueAlert(tx *gorm.DB, setting Setting, alert Alert, cooling bool) error {
 		}
 	}
 	alert.Delivery, alert.NextRetryAt = delivery, time.Now()
-	if err := tx.Create(&alert).Error; err != nil {
+	if err := tx.Create(alert).Error; err != nil {
 		return err
 	}
 	if delivery == "pending" {
@@ -619,17 +723,17 @@ func (a *App) syncModels(c *gin.Context) {
 	c.JSON(200, models)
 }
 
-func (a *App) availableChannelModels(parent context.Context, channel Channel) ([]string, error) {
+func (a *App) availableChannelModels(parent context.Context, channel Channel) ([]string, bool, error) {
 	key, err := a.unseal(channel.APIKey)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	models := []string{}
 	seenAuth, seenModels := map[string]bool{}, map[string]bool{}
 	succeeded := false
-	lastError := errors.New("渠道未配置可用协议")
+	var lastError error
 	for _, protocol := range channel.supportedProtocols() {
 		if protocol == "responses" {
 			protocol = "openai"
@@ -652,34 +756,44 @@ func (a *App) availableChannelModels(parent context.Context, channel Channel) ([
 		}
 	}
 	if !succeeded {
-		return nil, lastError
+		if lastError == nil {
+			lastError = errors.New("渠道未配置可用协议")
+		}
+		return nil, false, lastError
 	}
-	return models, nil
+	models, err = normalizeChannelModels(models)
+	return models, lastError == nil, err
 }
 
 func (a *App) syncChannelModels(parent context.Context, channel Channel) ([]string, error) {
-	models, err := a.availableChannelModels(parent, channel)
+	models, complete, err := a.availableChannelModels(parent, channel)
 	if err != nil {
 		return nil, err
 	}
+	var removedRouteIDs []uint
 	err = a.DB.WithContext(parent).Transaction(func(tx *gorm.DB) error {
 		var current Channel
 		if err := tx.First(&current, channel.ID).Error; err != nil {
 			return errors.New("渠道已删除或读取失败")
 		}
-		if current.BaseURL != channel.BaseURL || current.APIKey != channel.APIKey || current.UseProxy != channel.UseProxy || (current.Models != channel.Models && current.Models != jsonString(models)) || !slices.Equal(current.supportedProtocols(), channel.supportedProtocols()) {
-			return errors.New("渠道配置或模型列表已更新，请重新同步")
+		if !channelModelSyncMatches(current, channel, models) {
+			return errChannelModelsChanged
 		}
-		updates := channelModelDiscoveryUpdates(current, models)
-		updates["models"], updates["models_baseline"] = jsonString(models), updates["discovered_models"]
-		if tx.Model(&current).Updates(updates).Error != nil {
-			return errors.New("保存模型列表失败")
+		var err error
+		removedRouteIDs, err = saveSyncedChannelModels(tx, current, models, complete)
+		if err != nil && !errors.Is(err, errIncompleteModelList) {
+			return errors.New("保存模型列表和路由失败")
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	a.mu.Lock()
+	for _, id := range removedRouteIDs {
+		delete(a.weights, id)
+	}
+	a.mu.Unlock()
 	return models, nil
 }
 

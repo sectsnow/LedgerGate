@@ -196,7 +196,7 @@ func TestChannelBatchModelSyncPartialResults(t *testing.T) {
 	cookie := loginForTest(t, h)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.URL.Path, "/failed/") {
+		if strings.HasPrefix(r.URL.Path, "/failed/") || strings.HasPrefix(r.URL.Path, "/partial/") && r.Header.Get("x-api-key") != "" {
 			w.WriteHeader(503)
 			return
 		}
@@ -209,20 +209,32 @@ func TestChannelBatchModelSyncPartialResults(t *testing.T) {
 	defer server.Close()
 	good := createMultiProtocolChannel(t, h, cookie, server.URL, []string{"openai", "responses", "anthropic"})
 	bad := createChannel(t, h, cookie, "failed", server.URL+"/failed", "openai")
-	for _, channel := range []Channel{good, bad} {
+	partial := createMultiProtocolChannel(t, h, cookie, server.URL+"/partial", []string{"openai", "anthropic"})
+	for _, channel := range []Channel{good, bad, partial} {
 		if a.DB.Model(&channel).Update("models", `["old-model"]`).Error != nil {
 			t.Fatal("could not seed model list")
 		}
 	}
-	result := runChannelBatch(t, h, cookie, channelBatchInput{IDs: []uint{good.ID, bad.ID, 999}, Action: "sync_models"})
-	if result.Succeeded != 1 || result.Failed != 2 || !result.Results[0].Success || result.Results[1].Success || !strings.Contains(result.Results[1].Error, "503") {
+	group := Group{Name: "old", Strategy: "priority", Routes: []Route{
+		{ChannelID: good.ID, Model: "old-model", Weight: 1},
+		{ChannelID: partial.ID, Model: "old-model", Weight: 1},
+	}}
+	if err := a.DB.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	result := runChannelBatch(t, h, cookie, channelBatchInput{IDs: []uint{good.ID, bad.ID, partial.ID, 999}, Action: "sync_models"})
+	if result.Succeeded != 1 || result.Failed != 3 || !result.Results[0].Success || result.Results[1].Success ||
+		!strings.Contains(result.Results[1].Error, "503") || !strings.Contains(result.Results[2].Error, "不完整") {
 		t.Fatalf("model sync hid a failure %+v", result)
 	}
-	var updated, preserved Channel
-	a.DB.First(&updated, good.ID)
-	a.DB.First(&preserved, bad.ID)
-	if updated.Models != `["shared","chat","claude"]` || preserved.Models != `["old-model"]` {
-		t.Fatal("model merge or failed-sync preservation regressed")
+	for channelID, expected := range map[uint]string{good.ID: `["shared","chat","claude"]`, bad.ID: `["old-model"]`, partial.ID: `["old-model"]`} {
+		var saved Channel
+		if err := a.DB.First(&saved, channelID).Error; err != nil || saved.Models != expected {
+			t.Fatal("model merge or failed-sync preservation regressed", channelID)
+		}
+	}
+	if saved := loadOrderedGroup(t, a, group.ID); len(saved.Routes) != 1 || saved.Routes[0].ChannelID != partial.ID {
+		t.Fatal("sync retained a removed route or deleted a partial channel's route", saved.Routes)
 	}
 }
 

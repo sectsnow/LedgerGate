@@ -1,11 +1,55 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestSaveGroupRejectsStaleRoutes(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	group := routeOrderGroupForTest(t, a, "priority", "edit")
+	path := fmt.Sprintf("/api/groups/%d", group.ID)
+	fetch := func() Group {
+		t.Helper()
+		response := call(h, "GET", "/api/groups", "", cookie)
+		var items []Group
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &items) != nil || len(items) != 1 || len(items[0].RouteRevision) != 64 {
+			t.Fatal("could not load group revision", response.Body.String())
+		}
+		return items[0]
+	}
+	stale := fetch()
+	if response := call(h, "DELETE", fmt.Sprintf("%s/routes/%d", path, group.Routes[0].ID), "", cookie); response.Code != 204 {
+		t.Fatal("could not remove group route")
+	}
+	stale.Vendor = "changed"
+	if response := call(h, "PUT", path, jsonString(stale), cookie); response.Code != 409 {
+		t.Fatal("legacy edit restored a deleted route", response.Body.String())
+	}
+	input := struct {
+		Group
+		ExpectedRouteRevision string `json:"expected_route_revision"`
+	}{Group: stale, ExpectedRouteRevision: stale.RouteRevision}
+	input.Routes = stale.Routes[1:]
+	if response := call(h, "PUT", path, jsonString(input), cookie); response.Code != 409 || !strings.Contains(response.Body.String(), "重新打开编辑") {
+		t.Fatal("stale revision was accepted", response.Body.String())
+	}
+	fresh := fetch()
+	if len(fresh.Routes) != 2 || fresh.Vendor != group.Vendor {
+		t.Fatal("stale requests changed the persisted group", fresh)
+	}
+	input.Group, input.ExpectedRouteRevision = fresh, fresh.RouteRevision
+	input.Vendor = "changed"
+	if response := call(h, "PUT", path, jsonString(input), cookie); response.Code != 200 {
+		t.Fatal("current revision could not be saved", response.Body.String())
+	}
+}
 
 func TestDeleteGroupRoutePreservesChannelsAndModelSettings(t *testing.T) {
 	for _, strategy := range []string{"weighted", "priority", "manual"} {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { Menu } from "@tauri-apps/api/menu";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { badgeMetrics, badgeReading, metricLabels, type BadgeMetric, type DisplayPrefs } from "./widgetDisplay.ts";
@@ -40,7 +41,7 @@ export default function WidgetBadge(props: Props) {
   }, [menuOpen]);
   const reading = badgeReading(props.overview, metric, props.prefs.currency, props.lastSuccess, props.error || localError, now);
   const run = (action: () => Promise<void>) => { setMenuOpen(false); void action().catch(reason => setLocalError(String(reason))); };
-  async function contextMenu() {
+  async function contextMenu(position?: LogicalPosition) {
     if (props.busy) return;
     try {
       await menu.current?.close();
@@ -48,16 +49,17 @@ export default function WidgetBadge(props: Props) {
         { id: "expand", text: "展开完整面板", action: () => run(props.onExpand) },
         { text: "显示指标", items: badgeMetrics.map(value => ({ id: `metric-${value}`, text: metricLabels[value], checked: props.prefs.metric === value, action: () => { setMenuOpen(false); props.onPrefs({ metric: value }); } })) },
         { id: "rotate", text: "自动切换指标", checked: props.prefs.rotate, action: () => { setMenuOpen(false); props.onPrefs({ rotate: !props.prefs.rotate }); } },
+        { item: "Separator" },
         { id: "settings", text: "浮标与贴边设置", action: () => { setMenuOpen(false); props.onSettings(); } },
         { id: "reset", text: "重置窗口位置", action: () => run(props.onReset) },
         { id: "hide", text: "隐藏到托盘", action: () => run(props.onHide) },
       ] });
       setMenuOpen(true);
-      await menu.current.popup();
+      await menu.current.popup(position);
     } catch (reason) { setMenuOpen(false); setLocalError(String(reason)); }
   }
   // shortcut: 原生 title 不支持移入阅读；需要交互式说明时再替换提示层。
-  return <main className="widget widget-badge" data-theme={props.theme} data-status={reading.status}>
+  return <main className="widget widget-badge" data-theme={props.theme} data-status={reading.status} data-metric={metric}>
     <button type="button" className="badge-button" title={reading.title} aria-label={`${reading.label} ${reading.value}，${reading.statusText}，单击展开完整面板`} disabled={props.busy}
       onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
       onPointerDown={event => {
@@ -74,6 +76,12 @@ export default function WidgetBadge(props: Props) {
       }}
       onPointerUp={() => { pointer.current = null; setDragging(false); }} onPointerCancel={() => { pointer.current = null; setDragging(false); }}
       onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } run(props.onExpand); }}
+      onKeyDown={event => {
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { width, height } = event.currentTarget.getBoundingClientRect();
+        void contextMenu(new LogicalPosition(width / 2, height / 2));
+      }}
       onContextMenu={event => { event.preventDefault(); void contextMenu(); }}>
       <span className="badge-label">{reading.label}</span><strong>{reading.value}</strong>
       <span className="badge-status" aria-hidden="true">{reading.status === "ok" ? "●" : reading.status === "empty" ? "…" : "!"}</span>

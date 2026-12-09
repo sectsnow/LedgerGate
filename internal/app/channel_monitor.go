@@ -29,17 +29,27 @@ func autoDisableUnavailableChannels(tx *gorm.DB, previous, account Account, curr
 	var disabled []uint
 	var details []string
 	for _, channel := range channels {
+		// 新建渠道会立即写入倍率，须等账户采集确认。
+		if previous.CheckedAt != nil && channel.CreatedAt.After(*previous.CheckedAt) {
+			continue
+		}
 		rate, matched := current.Channels[channel.ID]
 		before, previouslyMatched := old.Channels[channel.ID]
 		identity := channelRateIdentity(channel)
-		// 只在连续两次完整采集确认相同密钥的具体分组缺失时停用，倍率缺失本身不能证明渠道不可用。
+		// 两轮采集必须匹配同一密钥和分组。
 		if !matched || !previouslyMatched || rate.Identity != identity || before.Identity != identity || rate.GroupID != before.GroupID {
 			continue
 		}
-		if rate.GroupID == "" || rate.GroupID == "0" || rate.GroupID == "auto" || rate.Multiplier != nil || before.Multiplier != nil || currentGroups[rate.GroupID] || previousGroups[rate.GroupID] {
+		if rate.GroupID == "" || rate.GroupID == "0" || rate.GroupID == "auto" || currentGroups[rate.GroupID] || previousGroups[rate.GroupID] {
 			continue
 		}
-		reason := fmt.Sprintf("连续两次采集未找到可用上游分组“%s”，且上游未提供倍率", rate.Group)
+		evidence := "且上游未提供倍率"
+		if current.RemovedGroups[rate.GroupID] {
+			evidence = "该分组已有移除记录"
+		} else if rate.Multiplier != nil || before.Multiplier != nil {
+			continue
+		}
+		reason := fmt.Sprintf("连续两次采集未找到可用上游分组“%s”，%s", rate.Group, evidence)
 		result := tx.Model(&channel).Where("enabled = ?", true).Updates(map[string]any{"enabled": false, "auto_disabled_reason": reason})
 		if result.Error != nil {
 			return nil, result.Error

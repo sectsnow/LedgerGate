@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Pencil, Plus, RefreshCw, Search, SearchX, Trash2, Unplug } from "lucide-react";
+import { ChevronRight, Pencil, Plus, RefreshCw, SearchX, Trash2, Unplug } from "lucide-react";
 import { api, channelEnabled, protocolNames, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Data, type UpstreamRate } from "./api";
 import ChannelBatch, { ChannelSelection } from "./ChannelBatch";
 import ChannelModelEditor, { channelModelNames } from "./ChannelModelEditor";
 import ChannelModelSync from "./ChannelModelSync";
 import { channelModelChanges } from "./channelModels";
-import { Badge, Button, Dialog, Empty, Field } from "./WorkspaceControls";
+import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
+import { Switch } from "./ui/switch";
+import { Table } from "./ui/table";
 import { date, multiplier, protocolsOf, relativeTime } from "./workspaceFormat";
 
 export function Channels({
@@ -29,8 +31,6 @@ export function Channels({
 }) {
   const [search, setSearch] = useState("");
   const [deleting, setDeleting] = useState<Channel | null>(null);
-  const [deleteError, setDeleteError] = useState("");
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [syncing, setSyncing] = useState<Channel[] | null>(null);
@@ -142,19 +142,16 @@ export function Channels({
   return (
     <>
       <div className="list-toolbar channel-toolbar">
-        <div className="search">
-          <Search size={16} />
-          <input
-            aria-label="搜索渠道"
-            placeholder="搜索账户、渠道、模型或协议"
-            value={search}
-            disabled={batchBusy}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setSelected([]);
-            }}
-          />
-        </div>
+        <SearchInput
+          aria-label="搜索渠道"
+          placeholder="搜索账户、渠道、模型或协议"
+          value={search}
+          disabled={batchBusy}
+          onValueChange={value => {
+            setSearch(value);
+            setSelected([]);
+          }}
+        />
         <span>
           {query ? `${visibleCount} / ${scoped.length}` : scoped.length} 条渠道
         </span>
@@ -198,7 +195,6 @@ export function Channels({
                   .map((item) => item.id),
               )
             }
-            dialog={Dialog}
           />
         </div>
       )}
@@ -281,10 +277,7 @@ export function Channels({
                   busy={batchBusy}
                   selectionLabel={`选择${group.account?.name || "直连供应商"}的全部渠道`}
                   select={toggleSelection}
-                  remove={(channel) => {
-                    setDeleteError("");
-                    setDeleting(channel);
-                  }}
+                  remove={setDeleting}
                 />
               ) : (
                 <Empty
@@ -312,7 +305,7 @@ export function Channels({
         </Dialog>
       )}
       {deleting && (
-        <Dialog title="删除转发渠道" close={() => setDeleting(null)}>
+        <ConfirmDialog title="删除转发渠道" confirmLabel="删除渠道" close={() => setDeleting(null)} onConfirm={() => remove(deleting)}>
           <p className="delete-description">
             确认删除渠道“{deleting.name}
             ”？此操作会删除本地渠道配置及其模型路由引用。
@@ -335,39 +328,7 @@ export function Channels({
               )}
             </div>
           )}
-          {deleteError && (
-            <p className="form-error" role="alert">
-              {deleteError}
-            </p>
-          )}
-          <div className="form-footer">
-            <button
-              className="secondary"
-              disabled={deleteBusy}
-              onClick={() => setDeleting(null)}
-            >
-              取消
-            </button>
-            <Button
-              className="destructive"
-              busy={deleteBusy}
-              onClick={async () => {
-                setDeleteBusy(true);
-                setDeleteError("");
-                try {
-                  await remove(deleting);
-                  setDeleting(null);
-                } catch (error) {
-                  setDeleteError((error as Error).message);
-                } finally {
-                  setDeleteBusy(false);
-                }
-              }}
-            >
-              删除渠道
-            </Button>
-          </div>
-        </Dialog>
+        </ConfirmDialog>
       )}
     </>
   );
@@ -423,7 +384,7 @@ function ChannelTable({
 }) {
   return (
     <div className="table-scroll channel-table-scroll">
-      <table>
+      <Table>
         <thead>
           <tr>
             <th className="channel-selection-cell">
@@ -518,18 +479,14 @@ function ChannelTable({
                 </td>
                 <td>
                   <div className="channel-state">
-                    <button
-                      type="button"
-                      role="switch"
+                    <Switch
                       className="channel-switch"
                       aria-label={`${channel.name} 启用状态`}
-                      aria-checked={channelEnabled(row)}
+                      checked={channelEnabled(row)}
                       title={row.monitoring_paused ? "请先恢复上游账户监控" : channel.enabled ? "点击停用此渠道" : "点击启用此渠道"}
                       disabled={busy || row.monitoring_paused}
-                      onClick={() => toggle(channel)}
-                    >
-                      <span aria-hidden="true" />
-                    </button>
+                      onCheckedChange={() => toggle(channel)}
+                    />
                   <Badge
                     status={
                       row.monitoring_paused ? "low" : !channel.enabled ? "paused" : cooling ? "low" : "ok"
@@ -577,7 +534,7 @@ function ChannelTable({
             );
           })}
         </tbody>
-      </table>
+      </Table>
     </div>
   );
 }

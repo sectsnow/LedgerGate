@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,10 +26,11 @@ type modelGenerationResult struct {
 }
 
 type channelModelResult struct {
-	Channel Channel
-	Models  []string
-	Error   error
-	Synced  bool
+	Channel  Channel
+	Models   []string
+	Error    error
+	Synced   bool
+	Complete bool
 }
 
 func (a *App) generateModelGroups(c *gin.Context) {
@@ -61,7 +60,7 @@ func (a *App) generateModelGroups(c *gin.Context) {
 		return
 	}
 
-	// 模型同步在路由事务外执行，避免上游等待占用 SQLite 写事务。
+	// 在事务外获取上游清单，保存清单和路由时使用同一事务。
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
 	defer cancel()
 	results := make([]channelModelResult, len(channels))
@@ -71,23 +70,14 @@ func (a *App) generateModelGroups(c *gin.Context) {
 		workers.Go(func() {
 			for i := range jobs {
 				channel := channels[i]
-				var models []string
-				var err error
-				synced := false
+				result := channelModelResult{Channel: channel}
 				if input.UseSavedModels && channel.Models != "" {
-					models, err = readChannelModels(channel.Models)
+					result.Models, result.Error = readChannelModels(channel.Models)
 				} else {
-					models, err = a.syncChannelModels(ctx, channel)
-					synced = err == nil
-					channel.Models = jsonString(models)
+					result.Synced = true
+					result.Models, result.Complete, result.Error = a.availableChannelModels(ctx, channel)
 				}
-				for _, model := range models {
-					if strings.TrimSpace(model) == "" || len(model) > 150 {
-						err = errors.New("模型名称为空或超过 150 字节，无法生成路由")
-						break
-					}
-				}
-				results[i] = channelModelResult{Channel: channel, Models: models, Error: err, Synced: synced}
+				results[i] = result
 			}
 		})
 	}
@@ -101,7 +91,44 @@ func (a *App) generateModelGroups(c *gin.Context) {
 	}
 
 	result := modelGenerationResult{Failures: []generationFailure{}}
+	var removedRouteIDs []uint
 	err := a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		for i := range results {
+			row := &results[i]
+			if row.Error != nil {
+				continue
+			}
+			var current Channel
+			err := enabledChannels(tx).First(&current, row.Channel.ID).Error
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("读取渠道最新配置失败")
+			}
+			matches := channelModelRevision(current) == channelModelRevision(row.Channel)
+			if row.Synced {
+				matches = channelModelSyncMatches(current, row.Channel, row.Models)
+			}
+			if err != nil || !matches {
+				row.Error = errors.New("渠道配置已变更，请重新选择并生成")
+				continue
+			}
+			if len(row.Models) == 0 {
+				row.Error = errors.New("渠道模型列表为空，未生成路由")
+				continue
+			}
+			if row.Synced {
+				ids, err := saveSyncedChannelModels(tx, current, row.Models, row.Complete)
+				if errors.Is(err, errIncompleteModelList) {
+					row.Error = err
+					continue
+				}
+				if err != nil {
+					return errors.New("保存模型列表和路由失败")
+				}
+				removedRouteIDs = append(removedRouteIDs, ids...)
+				result.SyncedChannels++
+			}
+		}
+
 		groups := []*Group{}
 		if err := tx.Preload("Routes").Find(&groups).Error; err != nil {
 			return errors.New("读取已有模型路由失败")
@@ -112,28 +139,8 @@ func (a *App) generateModelGroups(c *gin.Context) {
 		}
 		for _, synced := range results {
 			channel := synced.Channel
-			message := ""
 			if synced.Error != nil {
-				message = synced.Error.Error()
-			} else {
-				var current Channel
-				err := enabledChannels(tx).First(&current, channel.ID).Error
-				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-					return errors.New("读取渠道最新配置失败")
-				}
-				if err != nil || !current.Enabled || current.BaseURL != channel.BaseURL || current.APIKey != channel.APIKey || current.Models != channel.Models || !slices.Equal(current.supportedProtocols(), channel.supportedProtocols()) {
-					message = "渠道配置已变更，请重新选择并生成"
-				} else {
-					if synced.Synced {
-						result.SyncedChannels++
-					}
-					if len(synced.Models) == 0 {
-						message = "渠道模型列表为空，未生成路由"
-					}
-				}
-			}
-			if message != "" {
-				result.Failures = append(result.Failures, generationFailure{ChannelID: channel.ID, Name: channel.Name, Message: message})
+				result.Failures = append(result.Failures, generationFailure{ChannelID: channel.ID, Name: channel.Name, Message: synced.Error.Error()})
 				continue
 			}
 			for _, model := range synced.Models {
@@ -180,10 +187,14 @@ func (a *App) generateModelGroups(c *gin.Context) {
 		fail(c, 409, err.Error())
 		return
 	}
+	a.mu.Lock()
 	if result.AddedRoutes > 0 {
-		a.mu.Lock()
 		clear(a.weights)
-		a.mu.Unlock()
+	} else {
+		for _, id := range removedRouteIDs {
+			delete(a.weights, id)
+		}
 	}
+	a.mu.Unlock()
 	c.JSON(200, result)
 }

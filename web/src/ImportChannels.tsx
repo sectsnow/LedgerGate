@@ -7,6 +7,7 @@ import {
   type ChannelImportResult,
   type UpstreamKeyPage,
 } from "./api";
+import { Pagination } from "./WorkspaceControls";
 
 const keyStates: Record<string, string> = {
   active: "正常",
@@ -214,25 +215,7 @@ export default function ImportChannels({
               )}
             </div>
             <div className="import-pagination">
-              <span>第 {page} 页</span>
-              <div className="inline-actions">
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={page === 1 || busy}
-                  onClick={() => setPage((value) => value - 1)}
-                >
-                  上一页
-                </button>
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={page * data.page_size >= data.total || busy}
-                  onClick={() => setPage((value) => value + 1)}
-                >
-                  下一页
-                </button>
-              </div>
+              <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={busy} onPageChange={setPage} />
             </div>
           </>
         )

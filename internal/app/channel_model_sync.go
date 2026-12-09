@@ -10,6 +10,7 @@ import (
 )
 
 var errChannelModelsChanged = errors.New("渠道配置或模型列表已更新，请重新获取可同步模型")
+var errIncompleteModelList = errors.New("上游返回的模型列表为空或不完整，请在同步预览中确认要移除的模型")
 
 func channelModelRevision(channel Channel) string {
 	return digest(jsonString(object{
@@ -20,6 +21,13 @@ func channelModelRevision(channel Channel) string {
 
 func channelModelDiscoveryRevision(channel Channel) string {
 	return digest(channelModelRevision(channel) + channel.DiscoveredModels)
+}
+
+func channelModelSyncMatches(current, previous Channel, models []string) bool {
+	if current.Models == jsonString(models) {
+		previous.Models = current.Models
+	}
+	return channelModelRevision(current) == channelModelRevision(previous)
 }
 
 func channelModelDiscoveryUpdates(channel Channel, models []string) map[string]any {
@@ -34,6 +42,24 @@ func channelModelDiscoveryUpdates(channel Channel, models []string) map[string]a
 		}
 	}
 	return map[string]any{"discovered_models": snapshot, "models_baseline": baseline, "models_checked_at": time.Now(), "models_sync_error": ""}
+}
+
+func replaceChannelModels(tx *gorm.DB, channel Channel, models []string, updates map[string]any, allowRemoval bool) ([]uint, error) {
+	removed := removedChannelModels(channel.Models, models)
+	if len(removed) > 0 && !allowRemoval {
+		return nil, errIncompleteModelList
+	}
+	updates["models"] = jsonString(models)
+	if err := tx.Model(&channel).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	return deleteChannelModelRoutes(tx, channel.ID, removed)
+}
+
+func saveSyncedChannelModels(tx *gorm.DB, channel Channel, models []string, complete bool) ([]uint, error) {
+	updates := channelModelDiscoveryUpdates(channel, models)
+	updates["models_baseline"] = updates["discovered_models"]
+	return replaceChannelModels(tx, channel, models, updates, complete && len(models) > 0)
 }
 
 func (a *App) previewChannelModels(c *gin.Context) {
@@ -56,12 +82,7 @@ func (a *App) previewChannelModels(c *gin.Context) {
 			return
 		}
 	}
-	models, err := a.availableChannelModels(c.Request.Context(), channel)
-	if err != nil {
-		fail(c, 502, err.Error())
-		return
-	}
-	models, err = normalizeChannelModels(models)
+	models, _, err := a.availableChannelModels(c.Request.Context(), channel)
 	if err != nil {
 		fail(c, 502, err.Error())
 		return
@@ -112,6 +133,7 @@ func (a *App) saveChannelModelSelection(c *gin.Context) {
 		fail(c, 400, err.Error())
 		return
 	}
+	var removedRouteIDs []uint
 	err = a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var channel Channel
 		if err := tx.First(&channel, id).Error; err != nil {
@@ -120,7 +142,9 @@ func (a *App) saveChannelModelSelection(c *gin.Context) {
 		if channelModelDiscoveryRevision(channel) != input.Revision {
 			return errChannelModelsChanged
 		}
-		return tx.Model(&channel).Updates(map[string]any{"models": jsonString(models), "models_baseline": channel.DiscoveredModels}).Error
+		var err error
+		removedRouteIDs, err = replaceChannelModels(tx, channel, models, map[string]any{"models_baseline": channel.DiscoveredModels}, true)
+		return err
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		fail(c, 404, "渠道已删除，请刷新后重试")
@@ -134,6 +158,11 @@ func (a *App) saveChannelModelSelection(c *gin.Context) {
 		fail(c, 500, "保存所选模型失败")
 		return
 	}
+	a.mu.Lock()
+	for _, id := range removedRouteIDs {
+		delete(a.weights, id)
+	}
+	a.mu.Unlock()
 	c.JSON(200, models)
 }
 

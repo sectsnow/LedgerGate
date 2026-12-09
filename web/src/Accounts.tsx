@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { Activity, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, ExternalLink, History, Pause, Pencil, Play, Search, SearchX, Server, Trash2 } from "lucide-react";
+import { Activity, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, ExternalLink, History, Pause, Pencil, Play, SearchX, Server, Trash2 } from "lucide-react";
 import { api, type Account, type AccountRow, type AnnouncementPage, type ChannelRow, type UpstreamRate } from "./api";
 import AccountCollection from "./AccountCollection";
 import AccountLogo from "./AccountLogo";
 import AccountLogoEditor from "./AccountLogoEditor";
 import AccountTokenField from "./AccountTokenField";
 import { AnnouncementList } from "./MonitorActivity";
-import { Badge, Button, Dialog, Empty, Field } from "./WorkspaceControls";
+import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
 import { financialAmount } from "./WorkspaceStats";
 import { date, multiplier, relativeTime } from "./workspaceFormat";
 
@@ -39,8 +39,9 @@ function AccountGroups({ account }: { account: Account }) {
     >
       <div className="account-groups-heading">
         <span>{rates.length ? `${rates.length} 个分组` : "暂无上游分组"}</span>
-        {rates.length > 4 && (
+        {rates.length > 0 && (
           <button
+            type="button"
             className="text-button account-groups-toggle"
             aria-label={`${expanded ? "收起" : "展开"} ${account.name} 的全部分组`}
             aria-expanded={expanded}
@@ -52,12 +53,12 @@ function AccountGroups({ account }: { account: Account }) {
           </button>
         )}
       </div>
-      <div className="account-groups-list" id={`account-${account.id}-groups`}>
+      <div className="account-groups-list" data-expanded={expanded} id={`account-${account.id}-groups`}>
         {visible.map((rate) => (
           <span
             className={`upstream-group${rate.multiplier == null ? " unknown" : ""}`}
             key={rate.group_id}
-            title={`基础倍率：${multiplier(rate.base_multiplier)}；实际倍率：${multiplier(rate.multiplier)}`}
+            title={`${rate.group}\n基础倍率：${multiplier(rate.base_multiplier)}；实际倍率：${multiplier(rate.multiplier)}`}
           >
             <span>{rate.group}</span>
             <strong>{multiplier(rate.multiplier)}</strong>
@@ -96,19 +97,20 @@ function AccountSections({ rows, limit, children }: {
 function AccountCard({
   row,
   monitor,
-  onClick,
+  openDetail,
   actions,
   channelCount,
   openChannels,
 }: {
   row: AccountRow;
   monitor: MonitorAccount;
-  onClick?: () => void;
+  openDetail: () => void;
   actions?: React.ReactNode;
   channelCount?: number;
   openChannels?: () => void;
 }) {
   const account = row.account;
+  const issue = account.last_error || account.warnings;
   const [monitorBusy, setMonitorBusy] = useState(false);
   return (
     <article className="account-card" data-monitoring={account.enabled ? "active" : "paused"}>
@@ -162,8 +164,19 @@ function AccountCard({
       </div>
       <AccountGroups account={account} />
       <AccountCollection account={account} />
-      {account.last_error && <p className="card-error">{account.last_error}</p>}
-      {account.warnings && <p className="card-warning">{account.warnings}</p>}
+      {issue && (
+        <button
+          type="button"
+          className="text-button account-issue"
+          data-tone={account.last_error ? "danger" : "warning"}
+          aria-haspopup="dialog"
+          title="查看账户详情"
+          onClick={openDetail}
+        >
+          <span>{issue}</span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      )}
       <div className="account-card-bottom">
         <Button
           className="text-button"
@@ -183,7 +196,7 @@ function AccountCard({
           {account.enabled ? "暂停监控" : "恢复监控"}
         </Button>
         {actions || (
-          <button className="text-button" onClick={onClick}>
+          <button className="text-button" onClick={openDetail}>
             管理
             <ChevronRight size={14} />
           </button>
@@ -213,6 +226,7 @@ export function Accounts({
 }) {
   const [search, setSearch] = useState("");
   const [checking, setChecking] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<Account | null>(null);
   const filtered = rows.filter((r) =>
     `${r.account.name} ${r.account.base_url}`
       .toLowerCase()
@@ -221,15 +235,7 @@ export function Accounts({
   return (
     <>
       <div className="list-toolbar">
-        <div className="search">
-          <Search size={16} />
-          <input
-            aria-label="搜索账户"
-            placeholder="搜索名称或站点地址"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
+        <SearchInput aria-label="搜索账户" placeholder="搜索名称或站点地址" value={search} onValueChange={setSearch} />
         <span>{rows.length} 个账户</span>
       </div>
       {filtered.length ? (
@@ -239,6 +245,7 @@ export function Accounts({
               key={row.account.id}
               row={row}
               monitor={monitor}
+              openDetail={() => detail(row.account)}
               channelCount={
                 channels.filter(
                   (channel) => channel.channel.account_id === row.account.id,
@@ -289,14 +296,8 @@ export function Accounts({
                     <button
                       className="icon-button danger"
                       aria-label={`删除 ${row.account.name}`}
-                      onClick={() => {
-                        if (
-                          confirm(`删除账户“${row.account.name}”及其监控历史？`)
-                        )
-                          run(() =>
-                            api(`/accounts/${row.account.id}`, "DELETE"),
-                          );
-                      }}
+                      aria-haspopup="dialog"
+                      onClick={() => setDeleting(row.account)}
                     >
                       <Trash2 size={15} />
                     </button>
@@ -314,6 +315,14 @@ export function Accounts({
             detail="支持 NewAPI 和 Sub2API，可使用账户令牌或账号密码采集。"
           />
         </div>
+      )}
+      {deleting && (
+        <ConfirmDialog title="删除上游账户" confirmLabel="删除账户" close={() => setDeleting(null)} onConfirm={async () => {
+          await api(`/accounts/${deleting.id}`, "DELETE");
+          await run(() => Promise.resolve());
+        }}>
+          <p className="delete-description">确认删除账户“{deleting.name}”及其监控历史？</p>
+        </ConfirmDialog>
       )}
     </>
   );
@@ -664,6 +673,7 @@ export function AccountDetail({
   }
   return (
     <Dialog title={account.name} close={close}>
+      {account.last_error && <p className="card-error">{account.last_error}</p>}
       {account.warnings && <p className="card-warning">{account.warnings}</p>}
       <div className="balance-period account-detail-tabs" role="group" aria-label="账户详情分类">
         {[

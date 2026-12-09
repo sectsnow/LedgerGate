@@ -84,9 +84,9 @@ func (a *App) discoverModels(parent context.Context) (resultErr error) {
 				if ctx.Err() != nil {
 					return
 				}
-				models, err := a.availableChannelModels(ctx, channel)
-				if err == nil {
-					models, err = normalizeChannelModels(models)
+				models, complete, err := a.availableChannelModels(ctx, channel)
+				if err == nil && !complete {
+					err = errIncompleteModelList
 				}
 				updates := map[string]any{}
 				if err != nil {

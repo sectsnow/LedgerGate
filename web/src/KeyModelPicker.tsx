@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, Search } from "lucide-react";
+import { Check } from "lucide-react";
+import { SearchInput } from "./WorkspaceControls";
 import "./key-model-picker.css";
 
 export default function KeyModelPicker({ available, selected, change, disabled }: {
@@ -14,7 +15,7 @@ export default function KeyModelPicker({ available, selected, change, disabled }
   return <div className="key-model-picker" role="group" aria-label="允许使用的模型">
     <div className="key-model-heading"><span>允许使用的模型</span><span>{selected.length ? `已选 ${selected.length} 个` : "全部可用"}</span></div>
     <div className="key-model-toolbar">
-      <div className="search"><Search size={15} aria-hidden="true" /><input aria-label="搜索允许使用的模型" placeholder="搜索模型" value={search} disabled={disabled} onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} /></div>
+      <SearchInput aria-label="搜索允许使用的模型" placeholder="搜索模型" value={search} disabled={disabled} onValueChange={setSearch} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
       <button className="text-button" type="button" disabled={disabled || !selected.length} onClick={() => change([])}>清空选择</button>
     </div>
     <div className="key-model-options">

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { GripVertical, LoaderCircle, Pencil, Plus, Search, SearchX, Trash2, Workflow } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { GripVertical, LoaderCircle, Pencil, Plus, SearchX, Trash2, Workflow } from "lucide-react";
 import { api, channelEnabled, protocolNames, type AccountRow, type ChannelRow, type Data, type Group, type Route } from "./api";
 import { ChannelRate } from "./Channels";
 import { ChannelSelection } from "./ChannelBatch";
@@ -9,8 +9,17 @@ import { sortRecentModelGroups, type RecentModelUsage } from "./recentModels";
 import RoutingAdvice from "./RoutingAdvice";
 import { GroupRoutingSummary, RouteRoutingStatus, RoutingStrategyIcon, useGroupRouting } from "./RoutingStatus";
 import useRouteOrder from "./useRouteOrder";
-import { Badge, Button, Dialog, Empty, Field } from "./WorkspaceControls";
+import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
+import { Input } from "./ui/input";
+import { Select } from "./ui/select";
+import { Table } from "./ui/table";
 import { channelLabel, protocolsOf, strategyNames } from "./workspaceFormat";
+
+const strategyOptions = Object.entries(strategyNames).map(([value, label]) => ({ value, label }));
+const priceModeOptions = [
+  { value: "auto", label: "自动同步渠道报价／公开参考价" },
+  { value: "manual", label: "手动设置" },
+];
 
 export function Models({
   data,
@@ -25,6 +34,7 @@ export function Models({
 }) {
   const [switching, setSwitching] = useState<number | null>(null);
   const [removing, setRemoving] = useState<number | null>(null);
+  const [routeRemoval, setRouteRemoval] = useState<{ groupID: number; routeID: number; description: string; consequence: string } | null>(null);
   const [selected, setSelected] = useState(new Set<number>());
   const [deleting, setDeleting] = useState<{ groups: Group[]; all: boolean } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -89,7 +99,6 @@ export function Models({
       setSelected(previous => new Set([...previous].filter(id => !removed.includes(id)).concat(failed.map(item => item.id))));
       try { await refresh(); } catch (error) { refreshError = `列表刷新失败，请点击刷新查看最新结果：${(error as Error).message}`; }
       setDeleteResult({ removed: removed.length, failed, refreshError });
-      setDeleting(null);
     } finally { setDeleteBusy(false); }
   }
   const deleteNotice = deleteResult && <div className="panel model-delete-result" role={deleteResult.failed.length || deleteResult.refreshError ? "alert" : "status"}>
@@ -114,7 +123,7 @@ export function Models({
     <>
       {deleteNotice}
       <div className="list-toolbar model-toolbar">
-        <div className="search"><Search size={16} /><input aria-label="搜索模型" placeholder="搜索模型或上游模型名称" value={search} onChange={event => setSearch(event.target.value)} /></div>
+        <SearchInput aria-label="搜索模型" placeholder="搜索模型或上游模型名称" value={search} onValueChange={setSearch} />
         <span>{filtered.length} / {data.groups.length} 个模型</span>
       </div>
       {routing.error && <p className="form-error" role="alert">运行状态刷新失败，以下可能为上次结果：{routing.error}</p>}
@@ -152,7 +161,7 @@ export function Models({
                 <RoutingStrategyIcon strategy={group.strategy} size={20} />
               </div>
               <div>
-                <h2>{group.name}</h2>
+                <h2 className="model-identifier">{group.name}</h2>
                 <p>{strategyNames[group.strategy]} · {group.routes.length} 条路由</p>
                 {section.recent && <p>近 24 个小时段 · {recentUsage?.find(item => item.name === group.name)?.requests.toLocaleString("zh-CN")} 次请求</p>}
                 <GroupRoutingSummary group={group} runtime={routing.states[group.id]} channels={data.channels} />
@@ -205,7 +214,7 @@ export function Models({
             </p>
           )}
           <div className="table-scroll">
-            <table>
+            <Table>
               <thead>
                 <tr>
                   <th className="route-order-cell">排序</th>
@@ -265,7 +274,7 @@ export function Models({
                       </td>
                       <ChannelRate row={channel} />
                       <td>
-                        <code>{route.model}</code>
+                        <code className="model-identifier">{route.model}</code>
                         <ModelPrice group={group} pricing={route.pricing} compact brief />
                         {(route.pricing || group.price_mode === "manual") && (
                           <details className="model-details route-price-details">
@@ -317,24 +326,22 @@ export function Models({
                         <Button
                           className="text-button danger"
                           aria-label={`从 ${group.name} 移除 ${ch?.name || "已删除渠道"} 的 ${route.model} 路由`}
+                          aria-haspopup="dialog"
                           disabled={!route.id || actionsBusy}
                           busy={removing === route.id}
-                          onClick={async () => {
+                          onClick={() => {
+                            if (!route.id) return;
                             const consequence = group.routes.length === 1
                               ? "移除最后一条路由后，将保留模型配置，暂时无法转发请求。"
                               : group.strategy === "manual" && route.id === group.active_route_id
                                 ? "移除当前使用的路由后，需要重新选择路由才能转发。"
                                 : "";
-                            if (!confirm(`从模型“${group.name}”移除渠道“${ch ? channelLabel(ch, data.accounts) : "渠道不存在"}”的路由“${route.model}”？${consequence}`)) return;
-                            setRemoving(route.id!);
-                            try {
-                              await run(
-                                () => api(`/groups/${group.id}/routes/${route.id}`, "DELETE"),
-                                "已从当前模型移除路由",
-                              );
-                            } finally {
-                              setRemoving(null);
-                            }
+                            setRouteRemoval({
+                              groupID: group.id,
+                              routeID: route.id,
+                              description: `从模型“${group.name}”移除渠道“${ch ? channelLabel(ch, data.accounts) : "渠道不存在"}”的路由“${route.model}”？`,
+                              consequence,
+                            });
                           }}
                         >
                           {removing !== route.id && <Trash2 size={15} />}
@@ -345,7 +352,7 @@ export function Models({
                   );
                 })}
               </tbody>
-            </table>
+            </Table>
           </div>
         </section>
       );})}
@@ -353,16 +360,24 @@ export function Models({
         </section>
       ))}
       {filtered.length === 0 && vendor !== null && <div className="panel"><Empty icon={<SearchX size={25} aria-hidden="true" />} title="没有匹配的模型" detail="调整厂商分类或搜索名称后重试。" /></div>}
-      {deleting && <Dialog title={deleting.all ? "清空全部模型" : "删除模型"} close={() => { if (!deleteBusy) setDeleting(null); }}>
+      {routeRemoval && <ConfirmDialog title="移除模型路由" confirmLabel="移除路由" close={() => setRouteRemoval(null)} onConfirm={async () => {
+        setRemoving(routeRemoval.routeID);
+        try {
+          await api(`/groups/${routeRemoval.groupID}/routes/${routeRemoval.routeID}`, "DELETE");
+          await run(() => Promise.resolve(), "已从当前模型移除路由");
+        } finally {
+          setRemoving(null);
+        }
+      }}>
+        <p className="delete-description">{routeRemoval.description}</p>
+        {routeRemoval.consequence && <p className="card-warning">{routeRemoval.consequence}</p>}
+      </ConfirmDialog>}
+      {deleting && <ConfirmDialog title={deleting.all ? "清空全部模型" : "删除模型"} confirmLabel={`确认删除 ${deleting.groups.length} 个模型`} close={() => setDeleting(null)} onConfirm={deleteModels}>
         <p className="delete-description">确认删除以下 {deleting.groups.length} 个模型及其路由配置？删除后，这些模型将无法通过网关调用。</p>
         {deleting.all && <p className="form-error">清空范围包含全部模型，不受当前搜索或厂商筛选限制。</p>}
         <ul className="channel-batch-targets">{deleting.groups.map(group => <li key={group.id}>{group.name}</li>)}</ul>
         <p className="field-hint">渠道配置、渠道保存的模型列表、近期请求及用量统计会保留。</p>
-        <div className="form-footer">
-          <button className="secondary" disabled={deleteBusy} onClick={() => setDeleting(null)}>取消</button>
-          <Button className="destructive" busy={deleteBusy} onClick={() => void deleteModels()}>确认删除 {deleting.groups.length} 个模型</Button>
-        </div>
-      </Dialog>}
+      </ConfirmDialog>}
     </>
   );
 }
@@ -379,6 +394,7 @@ export function GroupForm({
   close: () => void;
   saved: () => Promise<void>;
 }) {
+  const formID = useId();
   const [name, setName] = useState(group?.name || "");
   const [vendor, setVendor] = useState(group?.vendor || "");
   const [priceMode, setPriceMode] = useState(group?.price_mode || "auto");
@@ -418,8 +434,9 @@ export function GroupForm({
       previous.map((r, i) => (i === index ? { ...r, [key]: value } : r)),
     );
   return (
-    <Dialog title={group ? "编辑模型路由" : "添加模型路由"} close={close}>
+    <Dialog title={group ? "编辑模型路由" : "添加模型路由"} close={close} className="model-route-dialog">
       <form
+        id={formID}
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
@@ -435,6 +452,7 @@ export function GroupForm({
                 price_model: priceModel,
                 strategy,
                 relay_config: relayConfig,
+                expected_route_revision: group?.route_revision,
                 input_price_micros: Math.round(inputPrice * 1e6),
                 output_price_micros: Math.round(outputPrice * 1e6),
                 pricing: {
@@ -459,7 +477,7 @@ export function GroupForm({
       >
         <div className="form-grid">
           <Field label="客户端模型名">
-            <input
+            <Input
               autoFocus
               required
               value={name}
@@ -468,16 +486,12 @@ export function GroupForm({
             />
           </Field>
           <Field label="调度策略">
-            <select
+            {field => <Select
+              {...field}
               value={strategy}
-              onChange={(e) => setStrategy(e.target.value)}
-            >
-              {Object.entries(strategyNames).map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
+              onValueChange={setStrategy}
+              options={strategyOptions}
+            />}
           </Field>
           {strategy === "priority" && <fieldset className="full group-relay-config"><legend>故障转移设置</legend><div className="form-grid">
             <Field label="单成员总尝试次数" hint="包含首次请求；耗尽后再切换其他成员。"><input type="number" required min={1} max={32} value={relayConfig.member_max_attempts} onChange={event => setRelayConfig({ ...relayConfig, member_max_attempts: Number(event.target.value) })} /></Field>
@@ -486,20 +500,17 @@ export function GroupForm({
             <Field label="切换后亲和时间（秒）" hint="备用成员成功后保持使用；0 表示关闭。"><input type="number" required min={0} max={86400} value={relayConfig.member_affinity_seconds} onChange={event => setRelayConfig({ ...relayConfig, member_affinity_seconds: Number(event.target.value) })} /></Field>
           </div></fieldset>}
           <Field label="模型厂商" hint="可手动填写，留空时根据模型名称识别。">
-            <input list="model-vendor-options" value={vendor} onChange={event => setVendor(event.target.value)} placeholder="自动识别" />
+            <Input list="model-vendor-options" value={vendor} onChange={event => setVendor(event.target.value)} placeholder="自动识别" />
             <datalist id="model-vendor-options">
               {["OpenAI", "Anthropic", "Google", "DeepSeek", "xAI", "Moonshot AI", "智谱", "MiniMax", "阿里云", "Mistral", "Meta", "Cohere", "字节跳动", "百度", "腾讯", "阶跃星辰", "其他"].map(name => <option key={name} value={name} />)}
             </datalist>
           </Field>
           <Field label="计价方式">
-            <select value={priceMode} onChange={event => setPriceMode(event.target.value === "manual" ? "manual" : "auto")}>
-              <option value="auto">自动同步渠道报价／公开参考价</option>
-              <option value="manual">手动设置</option>
-            </select>
+            {field => <Select {...field} value={priceMode} onValueChange={value => setPriceMode(value === "manual" ? "manual" : "auto")} options={priceModeOptions} />}
           </Field>
           {priceMode === "auto" && (
             <div className="full"><Field label="计价模型" hint="留空按模型名称或上游模型精确匹配，也可填写来源中的完整标识，例如 deepseek/deepseek-v4-pro。">
-              <input value={priceModel} onChange={event => setPriceModel(event.target.value)} placeholder="自动匹配" />
+              <Input value={priceModel} onChange={event => setPriceModel(event.target.value)} placeholder="自动匹配" />
             </Field></div>
           )}
           <Field label="输入价格（美元 / 百万 Token）">
@@ -579,7 +590,7 @@ export function GroupForm({
               </select>
             </Field>
             <Field label="上游模型">
-              <input
+              <Input
                 required
                 list={`channel-models-${index}`}
                 value={route.model}
@@ -650,25 +661,20 @@ export function GroupForm({
               ? "健康渠道按权重分摊请求。例如权重 3 和 1 对应约 75% 与 25%。"
               : "优先级数字越小越优先。临时失败先重试当前成员，耗尽后再切换；备用成功后保持亲和，期满只允许单个请求探测恢复。"}
         </p>
-        {error && (
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="form-footer">
-          <button className="secondary" type="button" onClick={close}>
-            取消
-          </button>
-          <Button
-            busy={busy}
-            className="primary"
-            type="submit"
-            disabled={!channels.length}
-          >
-            保存路由
-          </Button>
-        </div>
       </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-footer">
+        <Button variant="outline" type="button" onClick={close}>取消</Button>
+        <Button
+          variant="default"
+          busy={busy}
+          form={formID}
+          type="submit"
+          disabled={!channels.length}
+        >
+          保存路由
+        </Button>
+      </div>
     </Dialog>
   );
 }

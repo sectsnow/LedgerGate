@@ -1,5 +1,6 @@
 import { useMemo, useState, type SyntheticEvent } from "react";
 import { parseJsonBody } from "./jsonBody";
+import CopyButton from "./CopyButton";
 
 function JsonNode({ value, name, depth = 0 }: { value: unknown; name?: string | number; depth?: number }) {
   const collection = value !== null && typeof value === "object";
@@ -53,6 +54,9 @@ export default function JsonBody({ title, text, truncated, stream = false, place
     if (event.target === event.currentTarget) setExpanded(event.currentTarget.open);
   }}>
     <summary><strong>{title}</strong><span>{stream ? "SSE → JSON" : "JSON"}</span>{truncated && <span>已截断</span>}</summary>
-    {expanded && <div className="request-body-content">{text ? <BodyContent text={text} stream={stream} title={title} /> : <p className="field-hint">{placeholder}</p>}</div>}
+    {expanded && <div className="request-body-content">{text ? <>
+      <div className="code-actions"><CopyButton text={text} label={`复制${title}`} /></div>
+      <BodyContent text={text} stream={stream} title={title} />
+    </> : <p className="field-hint">{placeholder}</p>}</div>}
   </details>;
 }

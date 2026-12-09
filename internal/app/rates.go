@@ -18,8 +18,9 @@ type upstreamRate struct {
 }
 
 type rateSnapshot struct {
-	Groups   []upstreamRate       `json:"groups"`
-	Channels map[uint]channelRate `json:"channels"`
+	Groups        []upstreamRate       `json:"groups"`
+	Channels      map[uint]channelRate `json:"channels"`
+	RemovedGroups map[string]bool      `json:"removed_groups"`
 }
 
 type channelRate struct {
@@ -43,6 +44,29 @@ func readRateSnapshot(raw string) rateSnapshot {
 	var snapshot rateSnapshot
 	_ = json.Unmarshal([]byte(raw), &snapshot)
 	return snapshot
+}
+
+func (a *App) loadRemovedRateGroups(ctx context.Context, accountID uint) (map[string]bool, error) {
+	var details []string
+	if err := a.DB.WithContext(ctx).Model(&Alert{}).Where("account_id = ? AND kind = ?", accountID, "rates_changed").Order("id").Pluck("detail", &details).Error; err != nil {
+		return nil, err
+	}
+	removed := map[string]bool{}
+	for _, raw := range details {
+		var detail rateAlertDetail
+		if json.Unmarshal([]byte(raw), &detail) != nil {
+			continue
+		}
+		for _, change := range detail.Changes {
+			switch change.Kind {
+			case "removed":
+				removed[change.GroupID] = true
+			case "added":
+				delete(removed, change.GroupID)
+			}
+		}
+	}
+	return removed, nil
 }
 
 func (a *App) fetchUpstreamGroups(ctx context.Context, account *Account) (map[string]upstreamRate, object, error) {
@@ -105,9 +129,23 @@ func (a *App) fetchAccountRates(ctx context.Context, account *Account) (rateSnap
 	if err != nil {
 		return rateSnapshot{}, err
 	}
-	snapshot := rateSnapshot{Groups: []upstreamRate{}, Channels: map[uint]channelRate{}}
+	previous := readRateSnapshot(account.Rates)
+	snapshot := rateSnapshot{Groups: []upstreamRate{}, Channels: map[uint]channelRate{}, RemovedGroups: previous.RemovedGroups}
+	// 旧快照首次采集时用结构化告警回填分组移除记录。
+	if snapshot.RemovedGroups == nil {
+		snapshot.RemovedGroups, err = a.loadRemovedRateGroups(ctx, account.ID)
+		if err != nil {
+			return rateSnapshot{}, errors.New("读取分组变动记录失败")
+		}
+	}
 	for _, group := range groups {
 		snapshot.Groups = append(snapshot.Groups, group)
+		delete(snapshot.RemovedGroups, group.GroupID)
+	}
+	for _, group := range previous.Groups {
+		if _, available := groups[group.GroupID]; !available {
+			snapshot.RemovedGroups[group.GroupID] = true
+		}
 	}
 	sort.Slice(snapshot.Groups, func(i, j int) bool { return snapshot.Groups[i].GroupID < snapshot.Groups[j].GroupID })
 	var channels []Channel

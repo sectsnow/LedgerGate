@@ -45,8 +45,16 @@ func TestSaveChannelModels(t *testing.T) {
 	if stored.Models != channel.Models || stored.APIKey != originalKey || stored.Name != "config-only" {
 		t.Fatal("config-only edit changed model list or credentials")
 	}
-	group := Group{Name: "existing-route", Strategy: "priority", Routes: []Route{{ChannelID: channel.ID, Model: "kept", Weight: 1}}}
+	other := createChannel(t, h, cookie, "another-channel", "https://other.invalid", "openai")
+	group := Group{Name: "existing-route", Strategy: "manual", Routes: []Route{
+		{ChannelID: channel.ID, Model: "kept", Weight: 1},
+		{ChannelID: other.ID, Model: "kept", Weight: 1},
+		{ChannelID: channel.ID, Model: "route-only", Weight: 1},
+	}}
 	if err := a.DB.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Model(&group).Update("active_route_id", group.Routes[0].ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	body = channelEditInput(stored)
@@ -56,10 +64,19 @@ func TestSaveChannelModels(t *testing.T) {
 		t.Fatal(response.Body.String())
 	}
 	a.DB.First(&stored, channel.ID)
-	var routes int64
-	a.DB.Model(&Route{}).Where("group_id = ?", group.ID).Count(&routes)
-	if stored.Models != "[]" || routes != 1 || len(a.candidates(group)) != 1 {
-		t.Fatal("clearing model catalog removed existing forwarding routes")
+	var current Group
+	if err := a.DB.Preload("Routes").First(&current, group.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Models != "[]" || current.ActiveRouteID != 0 || len(current.Routes) != 2 ||
+		current.Routes[0].ID != group.Routes[1].ID || current.Routes[1].ID != group.Routes[2].ID {
+		t.Fatal("clearing the catalog did not remove only its matching routes", current.Routes)
+	}
+	response = call(h, "GET", path+"/model-tests/models", "", cookie)
+	var inventory modelTestModels
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inventory) != nil ||
+		len(inventory.Models) != 1 || inventory.Models[0] != "route-only" {
+		t.Fatal("removed model remains in the test inventory", response.Body.String())
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type rateChange struct {
@@ -74,6 +75,31 @@ func changedRates(beforeRaw, afterRaw string) []rateChange {
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].GroupID < changes[j].GroupID })
 	return changes
+}
+
+func emitRateChanges(tx *gorm.DB, account Account, changes []rateChange) error {
+	var removed, other []rateChange
+	for _, change := range changes {
+		if change.Kind == "removed" {
+			removed = append(removed, change)
+		} else {
+			other = append(other, change)
+		}
+	}
+	if len(removed) > 0 {
+		var setting Setting
+		if err := tx.First(&setting, 1).Error; err != nil {
+			return err
+		}
+		alert := Alert{AccountID: account.ID, Kind: "rates_changed", Title: account.Name + " · 上游分组已移除", Detail: rateChangesDetail(removed)}
+		if err := queueAlert(tx, setting, &alert, false); err != nil {
+			return err
+		}
+	}
+	if len(other) > 0 {
+		return emitAlert(tx, account, "rates_changed", "上游倍率发生变化", rateChangesDetail(other))
+	}
+	return nil
 }
 
 func rateChangesDetail(changes []rateChange) string {

@@ -1,18 +1,30 @@
 package app
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 var errRouteOrderChanged = errors.New("模型路由已更新，请刷新后重新排序")
+var errGroupRoutesChanged = errors.New("模型路由已更新，请刷新后重新打开编辑")
 
 type routeOrderEntry struct {
 	ID       uint `json:"id"`
 	Priority int  `json:"priority"`
 	Weight   int  `json:"weight"`
+}
+
+func groupEditRevision(group Group) string {
+	routes := make([]routeOrderEntry, 0, len(group.Routes))
+	for _, route := range group.Routes {
+		routes = append(routes, routeOrderEntry{ID: route.ID, Priority: route.Priority, Weight: route.Weight})
+	}
+	slices.SortFunc(routes, func(a, b routeOrderEntry) int { return cmp.Compare(a.ID, b.ID) })
+	return digest(jsonString(object{"group_id": group.ID, "strategy": group.Strategy, "active_route_id": group.ActiveRouteID, "routes": routes}))
 }
 
 func (a *App) reorderGroupRoutes(c *gin.Context) {

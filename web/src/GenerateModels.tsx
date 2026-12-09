@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import ChannelModelSync from "./ChannelModelSync";
 import {
   api,
   channelEnabled,
   type AccountRow,
+  type Channel,
   type ChannelRow,
   type ModelGenerationResult,
 } from "./api";
@@ -12,11 +14,13 @@ export default function GenerateModels({
   channels,
   accounts,
   close,
+  synced,
   generated,
 }: {
   channels: ChannelRow[];
   accounts: AccountRow[];
   close: () => void;
+  synced: (count: number) => Promise<void>;
   generated: (result: ModelGenerationResult) => Promise<void>;
 }) {
   const available = channels.filter(channelEnabled);
@@ -24,12 +28,17 @@ export default function GenerateModels({
     available.map((row) => row.channel.id),
   );
   const [busy, setBusy] = useState(false);
-  const [resync, setResync] = useState(false);
+  const [syncing, setSyncing] = useState<Channel[] | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ModelGenerationResult | null>(null);
   const allSelected =
     available.length > 0 &&
     available.every((row) => selected.includes(row.channel.id));
+  const canGenerate = !busy && selected.length > 0 && selected.length <= 100;
+
+  if (syncing) {
+    return <ChannelModelSync channels={syncing} busy={busy} setBusy={setBusy} close={() => setSyncing(null)} saved={synced} />;
+  }
 
   return (
     <form
@@ -44,7 +53,7 @@ export default function GenerateModels({
             "POST",
             {
               channel_ids: selected,
-              use_saved_models: !resync,
+              use_saved_models: true,
             },
           );
           setResult(value);
@@ -60,10 +69,6 @@ export default function GenerateModels({
       <p className="field-hint generate-models-description">
         使用所选渠道已保存的模型列表，尚未获取过列表的渠道会自动同步。新模型默认手动选择第一条路由，可在模型列表切换使用的上游。
       </p>
-      <label className="checkbox generate-resync">
-        <input type="checkbox" checked={resync} disabled={busy} onChange={(event) => setResync(event.target.checked)} />
-        生成前重新同步上游模型（会替换手工编辑的列表）
-      </label>
       <div className="list-toolbar">
         <label className="checkbox">
           <input
@@ -146,12 +151,20 @@ export default function GenerateModels({
           关闭
         </button>
         <button
+          type="button"
+          className="secondary"
+          disabled={!canGenerate}
+          onClick={() => setSyncing(available.filter(({ channel }) => selected.includes(channel.id)).map(({ channel }) => channel))}
+        >
+          生成前同步模型
+        </button>
+        <button
           type="submit"
           className="primary"
-          disabled={busy || selected.length === 0 || selected.length > 100}
+          disabled={!canGenerate}
         >
           {busy && <LoaderCircle size={16} className="spin" />}
-          {busy ? "正在生成" : resync ? "同步模型并生成" : "生成模型路由"}
+          {busy ? "正在生成" : "生成模型路由"}
         </button>
       </div>
       {selected.length > 100 && (

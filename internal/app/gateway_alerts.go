@@ -100,7 +100,7 @@ func checkBudgetAlerts(tx *gorm.DB, setting Setting, now time.Time) error {
 				continue
 			}
 			alert := Alert{Kind: kind, Title: key.Name + " · " + limit.label + label, Detail: fmt.Sprintf("已知费用估算 $%.6f / $%.6f（%s预算）", float64(limit.amount)/1e6, float64(*limit.budget)/1e6, limit.label)}
-			if err := queueAlert(tx, setting, alert, false); err != nil {
+			if err := queueAlert(tx, setting, &alert, false); err != nil {
 				return err
 			}
 			state = GatewayAlertState{Subject: subject, Period: period, Level: level, LastEmitted: now}
@@ -130,14 +130,14 @@ func (a *App) checkModelAlert(tx *gorm.DB, setting Setting, group Group, candida
 			return tx.Delete(&state).Error
 		}
 	case ready && state.Level == 2 && lastSuccess.After(state.LastEmitted):
-		if err := queueAlert(tx, setting, Alert{Kind: "model_recovered", Title: group.Name + " · 模型已恢复", Detail: "实际网关请求已成功完成"}, false); err != nil {
+		if err := queueAlert(tx, setting, &Alert{Kind: "model_recovered", Title: group.Name + " · 模型已恢复", Detail: "实际网关请求已成功完成"}, false); err != nil {
 			return err
 		}
 		return tx.Delete(&state).Error
 	case !ready && state.Level < 2:
 		state.Level++
 		if state.Level == 2 {
-			if err := queueAlert(tx, setting, Alert{Kind: "model_unavailable", Title: group.Name + " · 模型暂无可用路由", Detail: "连续两次检查均无可用成员，请查看模型路由状态"}, false); err != nil {
+			if err := queueAlert(tx, setting, &Alert{Kind: "model_unavailable", Title: group.Name + " · 模型暂无可用路由", Detail: "连续两次检查均无可用成员，请查看模型路由状态"}, false); err != nil {
 				return err
 			}
 			state.LastEmitted = now
@@ -175,7 +175,7 @@ func (a *App) noteGatewaySuccess(group Group, item candidate, recovered bool) {
 		if now.Sub(state.LastEmitted) < time.Duration(setting.AlertCooldownMinutes)*time.Minute {
 			return nil
 		}
-		if err := queueAlert(tx, setting, Alert{AccountID: accountID, Kind: "channel_recovered", Title: item.Channel.Name + " · 渠道已恢复", Detail: "模型“" + group.Name + "”的实际网关请求已成功完成"}, false); err != nil {
+		if err := queueAlert(tx, setting, &Alert{AccountID: accountID, Kind: "channel_recovered", Title: item.Channel.Name + " · 渠道已恢复", Detail: "模型“" + group.Name + "”的实际网关请求已成功完成"}, false); err != nil {
 			return err
 		}
 		return tx.Save(&GatewayAlertState{Subject: subject, LastEmitted: now}).Error
