@@ -111,7 +111,7 @@ export default function RequestTrend({ points }: { points: RequestTrendPoint[] }
       {visible && <div id={tooltipID} className="balance-tooltip request-trend-tooltip" role="status" style={{ left: tooltipLeft, top: 8, width: tooltipWidth }}>
         <strong>{active.title}</strong>{series.map(item => {
           const value = requestTrendValue(active, item.key);
-          return <div key={item.key} className="balance-tooltip-row"><span style={{ color: item.color }}>{item.label}</span><b>{value === null ? metric === "cost" ? "费用未知" : "未提供" : `${requestTrendFormat(metric, value)}${metric === "requests" ? " 次" : ""}`}</b></div>;
+          return <div key={item.key} className="balance-tooltip-row"><span>{item.label}</span><b className={metric === "cost" ? "financial-number" : undefined}>{value === null ? metric === "cost" ? "费用未知" : "未提供" : `${requestTrendFormat(metric, value)}${metric === "requests" ? " 次" : ""}`}</b></div>;
         })}
         {metric === "cost" && !!active.cost_unknown_requests && <small>{active.cost_unknown_requests.toLocaleString("zh-CN")} 次费用未知，未计入估算</small>}
         {metric === "cost" && !!active.cost_partial_requests && <small>{active.cost_partial_requests.toLocaleString("zh-CN")} 次仅计入已知费用</small>}

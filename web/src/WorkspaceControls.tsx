@@ -14,18 +14,21 @@ const statusNames: Record<string, string> = {
 const statusIcons: Record<string, typeof CircleCheck> = {
   ok: CircleCheck, low: Wallet, error: CircleAlert, pending: Clock3,
   paused: CirclePause, sent: CircleCheck, local: FileText, failed: CircleX,
+  partial: CircleAlert, cancelled: CircleX,
 };
 
 export function Badge({
   status,
   children,
+  title,
 }: {
   status: string;
   children?: React.ReactNode;
+  title?: string;
 }) {
   const Icon = statusIcons[status] || CircleHelp;
   return (
-    <span className={`badge ${status}`}>
+    <span className={`badge ${status}`} title={title}>
       <Icon size={12} aria-hidden="true" />
       {children || statusNames[status] || status}
     </span>

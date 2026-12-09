@@ -14,7 +14,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-preview-dark.png">
-  <img src="docs/images/overview-preview-light.png" alt="运行概览：账户余额、今日消费、请求用量与当前问题" width="1440">
+  <img src="docs/images/overview-preview-light.png" alt="运行概览展示账户余额、今日费用、请求趋势和运行状态" width="1440">
 </picture>
 
 支持浅色、深色和跟随系统。以上为概览局部，完整界面见[更多截图](#更多截图)；所有截图使用本地演示数据。
@@ -59,7 +59,7 @@
 ```yaml
 services:
   ledgergate:
-    image: ghcr.io/sectsnow/ledgergate:0.1.21
+    image: ghcr.io/sectsnow/ledgergate:0.1.22
     restart: unless-stopped
     ports:
       - "8081:8080"
@@ -141,7 +141,7 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-    <img src="docs/images/overview-light.png" alt="完整运行概览，包含关键指标、今日趋势、当前问题和最近请求；历史与详细指标在统计分析查看" width="1440">
+    <img src="docs/images/overview-light.png" alt="完整运行概览展示账户余额、今日费用、运行状态、请求趋势和最近请求" width="1440">
   </picture>
 </details>
 

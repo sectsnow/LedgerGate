@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { version } from "../package.json";
-import { Activity, ArrowLeft, ArrowUpRight, Bell, BellRing, ChartNoAxesCombined, CircleAlert, Database, FlaskConical, History, KeyRound, LayoutDashboard, LoaderCircle, LogOut, Network, Plus, RefreshCw, SearchX, Server, Settings2, ShieldCheck, Timer, Workflow, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BellRing, CircleAlert, Database, History, LoaderCircle, LogOut, Network, Plus, RefreshCw, SearchX, Settings2, ShieldCheck, Timer, X } from "lucide-react";
 import { api, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Group, type PriceSyncResult, type RuntimeOptions, type Settings } from "./api";
 import { AccountDetail, AccountForm, Accounts } from "./Accounts";
 import AdminPasswordPanel, { adminPasswordError } from "./AdminPasswordPanel";
@@ -30,6 +30,7 @@ import { Button, Dialog, Empty, Field } from "./WorkspaceControls";
 import { date } from "./workspaceFormat";
 import { analyticsTabs, settingsTabs, monitorTabs, workspacePage, workspacePollInterval } from "./workspaceNavigation";
 import { workspaceScrollElement } from "./workspaceScroll";
+import { StatsLoading } from "./WorkspaceStats";
 import WorkspaceTabs from "./WorkspaceTabs";
 import "./gateway-operations.css";
 import "./style.css";
@@ -41,16 +42,16 @@ const AnalysisDetail = lazy(() => import("./AnalysisDetail"));
 const Keys = lazy(() => import("./Keys"));
 
 const pages = [
-  { id:"overview", name:"运行概览", icon:LayoutDashboard, group:"总览", tone:"traffic" },
-  { id:"analytics", name:"统计分析", icon:ChartNoAxesCombined, group:"分析与排障", tone:"usage" },
-  { id:"requests", name:"请求记录", icon:Activity, group:"分析与排障", tone:"traffic" },
-  { id:"accounts", name:"上游账户", icon:Server, group:"接入与调度", tone:"balance" },
-  { id:"channels", name:"转发渠道", icon:Network, group:"接入与调度", tone:"balance" },
-  { id:"models", name:"模型路由", icon:Workflow, group:"接入与调度", tone:"usage" },
-  { id:"model-tests", name:"模型测试", icon:FlaskConical, group:"接入与调度", tone:"usage" },
-  { id:"keys", name:"网关密钥", icon:KeyRound, group:"接入与调度", tone:"cost" },
-  { id:"monitor", name:"监控中心", icon:Bell, group:"监控与系统", tone:"cost" },
-  { id:"settings", name:"系统设置", icon:Settings2, group:"监控与系统", tone:"neutral" },
+  { id: "overview", name: "运行概览" },
+  { id: "analytics", name: "统计分析" },
+  { id: "requests", name: "请求记录" },
+  { id: "accounts", name: "上游账户" },
+  { id: "channels", name: "转发渠道" },
+  { id: "models", name: "模型路由" },
+  { id: "model-tests", name: "模型测试" },
+  { id: "keys", name: "网关密钥" },
+  { id: "monitor", name: "监控中心" },
+  { id: "settings", name: "系统设置" },
 ];
 
 function Login({ done, notice }: { done: () => void; notice: string }) {
@@ -178,6 +179,7 @@ function App() {
   const [priceSyncBusy, setPriceSyncBusy] = useState(false);
   const [priceSyncResult, setPriceSyncResult] = useState<PriceSyncResult | null>(null);
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const [requestRevision, setRequestRevision] = useState(0);
   const [generateModels, setGenerateModels] = useState(false);
   const [detail, setDetail] = useState<Account | null>(null);
   const [importAccount, setImportAccount] = useState<Account | null>(null);
@@ -299,50 +301,33 @@ function App() {
   };
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <a className="brand" href="#overview" aria-label="LedgerGate 首页">
-          <BrandMark />
-          <span>
-            LedgerGate<small>上游与网关</small>
-          </span>
-        </a>
-
-        <nav aria-label="工作区">
-          {pages.map((p, index) => (
-            <React.Fragment key={p.id}>
-              {(index===0 || pages[index-1].group!==p.group) && <div className="sidebar-label nav-group-label">{p.group}</div>}
+      <header className="workspace-bar">
+        <div className="workspace-bar-inner">
+          <a className="brand" href="#overview" aria-label="LedgerGate 首页">
+            <BrandMark />
+            <span>LedgerGate</span>
+          </a>
+          <nav className="workspace-nav" aria-label="工作区">
+            {pages.map(item => (
               <a
-                href={`#${workspacePage(p.id)}`}
-                aria-label={p.name}
-                title={p.name}
-                aria-current={current.id === p.id ? "page" : undefined}
-                className={current.id === p.id ? "active" : ""}
+                key={item.id}
+                href={`#${workspacePage(item.id)}`}
+                aria-label={item.name}
+                aria-current={current.id === item.id ? "page" : undefined}
               >
-                <span className="nav-category-icon" data-tone={p.tone} aria-hidden="true"><p.icon size={18} /></span>
-                <span>{p.name}</span>
-                {p.id === "accounts" && badAccounts > 0 && (
-                  <em>{badAccounts}</em>
-                )}
+                {item.name}
+                {item.id === "accounts" && badAccounts > 0 && <span className="badge low nav-count">{badAccounts}</span>}
               </a>
-            </React.Fragment>
-          ))}
-        </nav>
-        <select className="mobile-navigation" aria-label="切换工作区" value={current.id} onChange={event => navigate(event.target.value)}>
-          {pages.map(page => <option key={page.id} value={page.id}>{page.name}</option>)}
-        </select>
-        <div className="sidebar-bottom">
-          <div className="connection">
-            <i />
-            本地控制台<span title={`前端 v${version}\n${buildDescription(data?.build)}`}>{data?.build ? `后端 v${data.build.version}${data.build.modified ? "*" : ""}` : "后端未确认"}</span>
-          </div>
-          <button
-            onClick={() => void logout()}
-          >
-            <LogOut size={16} />
-            退出登录
+            ))}
+          </nav>
+          <select className="mobile-navigation" aria-label="切换工作区" value={current.id} onChange={event => navigate(event.target.value)}>
+            {pages.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <button className="icon-button workspace-logout" aria-label="退出登录" title="退出登录" onClick={() => void logout()}>
+            <LogOut size={18} aria-hidden="true" />
           </button>
         </div>
-      </aside>
+      </header>
       <main>
         <header className="topbar">
           <div className="page-header">
@@ -370,6 +355,7 @@ function App() {
                 onClick={async () => {
                   setLoading(true);
                   try {
+                    if (current.id === "requests") setRequestRevision(value => value + 1);
                     await refresh();
                   } catch (e) {
                     setMessage((e as Error).message);
@@ -440,13 +426,6 @@ function App() {
                   添加模型
                 </button>
               )}
-              <button
-                className="mobile-logout icon-button"
-                aria-label="退出登录"
-                onClick={() => void logout()}
-              >
-                <LogOut size={17} />
-              </button>
             </div>
           </div>
         </header>
@@ -463,7 +442,7 @@ function App() {
               </button>
             </div>
           )}
-          {!data ? (
+          {!data && current.id === "overview" && !workspaceError ? <StatsLoading label="正在读取工作空间" overview /> : !data ? (
             <div className="panel">
               <Empty title={workspaceError ? "读取工作空间失败" : "正在读取工作空间"} detail={workspaceError ? "请检查服务连接后重试。" : undefined} icon={workspaceError ? <CircleAlert size={25} aria-hidden="true" /> : <LoaderCircle size={25} className="spin" aria-hidden="true" />} action={workspaceError ? <button className="secondary" onClick={()=>{setMessage("");void refresh().catch(error=>setMessage(error.message));}}>重新加载</button> : undefined} />
             </div>
@@ -534,7 +513,7 @@ function App() {
               )}
               {current.id === "keys" && <LazyWorkspace key={route}><Suspense fallback={<p role="status">正在加载网关密钥…</p>}><Keys data={data} run={run} /></Suspense></LazyWorkspace>}
               {current.id === "requests" && (
-                <RequestHistory key={page} channels={data.channels} dialog={Dialog} initialQuery={new URLSearchParams(page.split("?",2)[1]).get("q") ?? ""} />
+                <RequestHistory key={page} channels={data.channels} dialog={Dialog} revision={requestRevision} initialQuery={new URLSearchParams(page.split("?",2)[1]).get("q") ?? ""} />
               )}
               {current.id === "monitor" && <>
                 <WorkspaceTabs prefix="monitor" tabs={monitorTabs} selected={section} label="监控中心分类" />
@@ -557,7 +536,9 @@ function App() {
               <Database size={13} />
               SQLite · {workspacePollInterval(page) ? "每 15 秒刷新当前页面" : current.id==="requests" ? "请求记录每 2 秒刷新" : "按需加载，可手动刷新"}
             </span>
-            <span>LedgerGate</span>
+            <span className="workspace-version" title={`前端 v${version}\n${buildDescription(data?.build)}`}>
+              {data?.build ? <><i aria-hidden="true" />后端 v{data.build.version}{data.build.modified && "*"}</> : "后端未确认"}
+            </span>
           </footer>
         </div>
       </main>

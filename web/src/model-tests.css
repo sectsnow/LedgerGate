@@ -1,5 +1,5 @@
 .model-tests { display: grid; gap: 16px; }
-.model-test-controls { padding: 24px; }
+.model-test-controls { padding: var(--card-padding); }
 .model-test-fields { display: grid; grid-template-columns: minmax(130px, .8fr) minmax(180px, 1.5fr) minmax(150px, 1.2fr) minmax(110px, .8fr); gap: 16px; }
 .model-test-fields .field { min-width: 0; }
 .model-test-prompt { grid-column: 1 / -1; }
@@ -22,10 +22,9 @@
 .model-test-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-alt); white-space: nowrap; }
 .model-test-table td { vertical-align: top; }
 .model-test-table td > code { display: block; max-width: 260px; overflow-wrap: anywhere; }
-.model-test-table input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); }
 .model-test-response { min-width: 200px; max-width: 360px; overflow-wrap: anywhere; }
 .model-test-response summary { cursor: pointer; }
 .model-test-response pre { margin-top: 8px; max-height: 220px; overflow: auto; white-space: pre-wrap; font: inherit; }
 .model-test-response small { display: block; margin-top: 8px; color: var(--warning); }
 @media (max-width: 900px) { .model-test-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 540px) { .model-test-fields { grid-template-columns: minmax(0, 1fr); } .model-test-controls, .model-test-toolbar { padding: 16px; } }
+@media (max-width: 540px) { .model-test-fields { grid-template-columns: minmax(0, 1fr); } }

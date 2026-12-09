@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { CircleAlert, CircleCheck, Clock3, Download, FileSearch, FileText, RefreshCw, Search } from "lucide-react";
+import { Download, FileSearch, FileText, Search } from "lucide-react";
 import { api, protocolNames, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
-import RequestMetrics from "./RequestMetrics";
+import RequestMetrics, { RequestStatusBadge } from "./RequestMetrics";
 import JsonBody from "./JsonBody";
 import { attemptStatusLabel, requestEndLabel } from "./requestEnd";
 import CopyButton from "./CopyButton";
@@ -66,7 +66,7 @@ function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number
         {payload?.attempts.length ? <section className="request-attempts"><h3>上游尝试</h3><ol>{payload.attempts.map((attempt, index) => <li key={index}>
           <div><strong>{attempt.channel_name || `渠道 #${attempt.channel_id}`}</strong><code>{attempt.model}</code><small>{protocolNames[attempt.protocol] || attempt.protocol}</small></div>
           <span>{attemptStatusLabel(attempt.status, attempt.upstream_status)}{attempt.status > 0 && ` · ${seconds(attempt.duration_ms)}`}</span>
-          {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : `$${(attempt.cost_micros/1e6).toFixed(6)}`}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
+          {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : <span className="financial-number">${(attempt.cost_micros/1e6).toFixed(6)}</span>}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
           {attempt.upstream_request_id && <div className="request-detail-id field-hint"><span>上游请求 ID：<code>{attempt.upstream_request_id}</code></span><CopyButton text={attempt.upstream_request_id} label={`复制第 ${index + 1} 次上游请求 ID`} /></div>}
           {attempt.error && <p className="form-error">{attempt.error}</p>}
           {attempt.upstream_error_code && <small>上游错误码 {attempt.upstream_error_code}</small>}
@@ -102,19 +102,17 @@ export function RequestList({ rows, channels, small, dialog, summaryOnly = false
 
 export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:DialogComponent}) {
   const [selected,setSelected]=useState<number|null>(null);
-  return <RequestIPLocations><div className="table-scroll"><table className="request-preview"><thead><tr><th>开始时间</th><th>模型／渠道</th><th>状态</th><th>Token</th><th>总耗时</th><th>费用估算</th><th>详情</th></tr></thead><tbody>
+  return <RequestIPLocations><div className="table-scroll"><table className="request-preview"><thead><tr><th>开始时间</th><th>模型／渠道</th><th>状态</th><th>Token</th><th>总耗时</th><th className="amount-column">费用估算</th><th>详情</th></tr></thead><tbody>
     {rows.map(row=>{
       const known=!row.metrics_version || row.usage_recorded && !row.usage_warning;
       const costKnown=!active(row) && row.cost_status!=="unknown";
-      const state=active(row) ? "active" : row.status>=400 ? "error" : "ok";
-      const StateIcon=state==="active" ? Clock3 : state==="error" ? CircleAlert : CircleCheck;
       return <tr key={row.id}>
         <td>{new Date(row.started_at||row.created_at).toLocaleTimeString("zh-CN",{hour12:false,timeZone:"Asia/Shanghai"})}</td>
         <td><strong title={row.model}>{row.model||"未指定模型"}</strong><small className="table-sub" title={row.channel_name}>{row.channel_name||"未选择渠道"}</small></td>
-        <td><span className="request-state" data-state={state}><StateIcon size={14} aria-hidden="true"/>{row.state==="streaming" ? "输出中" : active(row) ? "进行中" : row.status===499 ? "客户端断开" : row.status>=400 ? "失败" : "已完成"}</span></td>
+        <td><RequestStatusBadge row={row} /></td>
         <td>{known ? (row.input_tokens+row.output_tokens).toLocaleString("zh-CN") : active(row) ? "等待用量" : "未提供"}</td>
         <td>{(row.duration_ms/1000).toFixed(2)} 秒</td>
-        <td>{costKnown ? `$${(row.cost_micros/1e6).toFixed(6)}${row.cost_status === "partial" ? "（部分）" : ""}` : active(row) ? "等待核算" : "未知"}</td>
+        <td className="amount-column">{costKnown ? <><span className="financial-number">${(row.cost_micros/1e6).toFixed(6)}</span>{row.cost_status === "partial" && "（部分）"}</> : active(row) ? "等待核算" : "未知"}</td>
         <td><button className="text-button" aria-label={`查看请求 ${row.request_id}`} onClick={()=>setSelected(row.id)}>查看</button></td>
       </tr>;
     })}
@@ -122,12 +120,11 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
   </tbody></table></div>{selected!==null && <Detail key={selected} id={selected} dialog={Dialog} close={()=>setSelected(null)}/>}</RequestIPLocations>;
 }
 
-export default function RequestHistory({ channels, dialog, initialQuery = "" }: { channels: ChannelRow[]; dialog: DialogComponent; initialQuery?: string }) {
+export default function RequestHistory({ channels, dialog, revision, initialQuery = "" }: { channels: ChannelRow[]; dialog: DialogComponent; revision: number; initialQuery?: string }) {
   const [summaryOnly, setSummaryOnly] = useState(false), [page, setPage] = useState(1);
   const [draft, setDraft] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState("");
-  const [version, setVersion] = useState(0);
   const [data, setData] = useState<RequestListResult | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -153,25 +150,25 @@ export default function RequestHistory({ channels, dialog, initialQuery = "" }: 
     void load();
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 2000);
     return () => { stopped = true; clearInterval(timer); };
-  }, [query, state, version, summaryOnly, page]);
+  }, [query, state, revision, summaryOnly, page]);
+  const requestIPs = data?.items.flatMap(row => row.client_ip ? [row.client_ip] : []) ?? [];
   return <RequestIPLocations key={String(summaryOnly)}>
-    <div className="balance-period" role="group" aria-label="请求记录来源">{[[false,"近期与正文"],[true,"历史摘要"]].map(([flag,label]) => <button key={String(flag)} aria-pressed={summaryOnly === flag} onClick={() => {setSummaryOnly(Boolean(flag));setPage(1);setState("");setData(null);}}>{label}</button>)}</div>
     <div className="list-toolbar request-toolbar">
-      <div className="search"><Search size={16} /><input aria-label="搜索请求记录" placeholder="搜索 IP、模型、渠道、密钥或请求编号" value={draft} onChange={event => setDraft(event.target.value)} /></div>
+      <div className="balance-period" role="group" aria-label="请求记录来源">{[[false,"近期与正文"],[true,"历史摘要"]].map(([flag,label]) => <button key={String(flag)} aria-pressed={summaryOnly === flag} onClick={() => {setSummaryOnly(Boolean(flag));setPage(1);setState("");setData(null);}}>{label}</button>)}</div>
       <select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
         <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
       </select>
-      <button className="secondary" type="button" disabled={loading} onClick={() => setVersion(value => value + 1)}><RefreshCw size={14} />刷新请求记录</button>
+      <div className="search"><Search size={16} /><input aria-label="搜索请求记录" placeholder="搜索 IP、模型、渠道、密钥或请求编号" value={draft} onChange={event => setDraft(event.target.value)} /></div>
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <div className="panel request-history-panel">
-      <div className="panel-heading request-history-heading"><div><h2 className="icon-heading"><FileText size={18} aria-hidden="true" />{summaryOnly ? "历史请求摘要" : "近期请求"}</h2><p>{summaryOnly ? "摘要跨重启保留，不含正文或上游错误原文；默认 7 天、5000 条，系统设置可调整。" : "已结束请求及正文最多缓存 50 条、32 MiB，进行中请求另计。正文重启后清空，摘要和用量统计保留。"}</p></div><div className="request-history-actions"><span>共 {count(data?.total)} 条 · 进行中 {count(data?.active)} 条</span>{!!data?.items.length && <RequestIPLookupToolbar ips={data.items.map(row => row.client_ip || "")} />}</div></div>
+    <section className="request-history-panel">
+      <div className="panel-heading request-history-heading"><div><h2 className="icon-heading"><FileText size={18} aria-hidden="true" />{summaryOnly ? "历史请求摘要" : "近期请求"}</h2><p>{summaryOnly ? "摘要跨重启保留，不含正文或上游错误原文；默认 7 天、5000 条，系统设置可调整。" : "已结束请求及正文最多缓存 50 条、32 MiB，进行中请求另计。正文重启后清空，摘要和用量统计保留。"}</p></div><div className="request-history-actions"><span>共 {count(data?.total)} 条 · 进行中 {count(data?.active)} 条</span>{requestIPs.length > 0 && <RequestIPLookupToolbar ips={requestIPs} />}</div></div>
       <RequestIPLookupError />
       <RequestList key={String(summaryOnly)} rows={data?.items || []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} />
       <div className="request-pagination">
         {summaryOnly && <><button className="secondary" disabled={page <= 1 || loading} onClick={() => setPage(current => current - 1)}>上一页</button><span>第 {page} 页 · 每页 50 条</span><button className="secondary" disabled={page * 50 >= (data?.total || 0) || loading} onClick={() => setPage(current => current + 1)}>下一页</button></>}
         <span>每 2 秒自动刷新{loading ? " · 正在读取…" : ""}</span>
       </div>
-    </div>
+    </section>
   </RequestIPLocations>;
 }

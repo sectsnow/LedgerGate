@@ -103,7 +103,7 @@ export default function Keys({
                     </td>
                     <td>{date(key.created_at)}</td>
                     <td>
-                      <strong>${money((key.used_micros || 0) / 1e6)} / {key.budget_micros == null ? "不限预算" : `$${money(key.budget_micros / 1e6)}`}</strong>
+                      <strong><span className="financial-number">${money((key.used_micros || 0) / 1e6)}</span> / {key.budget_micros == null ? "不限预算" : <span className="financial-number">${money(key.budget_micros / 1e6)}</span>}</strong>
                       <KeyBudgetStatus item={key} />
                       <small className="table-sub">{key.enabled ? key.expires_at && new Date(key.expires_at).getTime() <= Date.now() ? "已到期" : "已启用" : "已停用"}{key.expires_at && ` · 到期 ${date(key.expires_at)}`}</small>
                       <small className="table-sub">{key.allowed_models?.length ? `可用模型：${key.allowed_models.join("、")}` : "全部模型"}</small>

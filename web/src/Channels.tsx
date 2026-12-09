@@ -478,7 +478,7 @@ function ChannelTable({
                   </small>
                 </td>
                 <td>
-                  <span className="protocol">
+                  <span className="badge">
                     {protocolsOf(channel)
                       .map((protocol) => protocolNames[protocol])
                       .join(" / ")}

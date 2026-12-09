@@ -38,7 +38,7 @@ function AccountGroups({ account }: { account: Account }) {
       aria-label={`${account.name}的上游分组`}
     >
       <div className="account-groups-heading">
-        <span>{rates.length} 个分组</span>
+        <span>{rates.length ? `${rates.length} 个分组` : "暂无上游分组"}</span>
         {rates.length > 4 && (
           <button
             className="text-button account-groups-toggle"
@@ -63,7 +63,6 @@ function AccountGroups({ account }: { account: Account }) {
             <strong>{multiplier(rate.multiplier)}</strong>
           </span>
         ))}
-        {rates.length === 0 && <p>暂无分组信息，请先采集账户。</p>}
       </div>
     </section>
   );
@@ -77,8 +76,15 @@ function AccountSections({ rows, limit, children }: {
   return <div className="account-sections">{[true, false].map(enabled => {
     const accounts = rows.filter(row => row.account.enabled === enabled);
     const title = enabled ? "正在监控" : "已停止监控";
-    return <section key={String(enabled)} className={`account-section ${enabled ? "monitoring" : "stopped"}`} aria-label={title}>
-      <div className="account-section-heading"><h3>{enabled ? <Activity size={17} /> : <Pause size={17} />}{title}<span>{accounts.length}</span></h3>
+    return <section key={String(enabled)} className="account-section" aria-label={title}>
+      <div className="account-section-heading">
+        <h2>
+          <span className="account-section-icon" data-tone={enabled ? "balance" : undefined} aria-hidden="true">
+            {enabled ? <Activity size={17} /> : <Pause size={17} />}
+          </span>
+          {title}
+        </h2>
+        <span className="badge">{accounts.length} 个账户</span>
         <p>{enabled ? "定时采集，关联渠道按各自配置转发。" : "关联渠道与模型路由已暂停，恢复监控后重新可用。"}</p>
       </div>
       {accounts.length ? <div className="account-grid">{accounts.slice(0, limit).map(children)}</div> : <p className="account-section-empty">{enabled ? "暂无正在监控的账户" : "暂无停止监控的账户"}</p>}
@@ -128,59 +134,37 @@ function AccountCard({
           </a>
         </div>
       </div>
-      <div className="balance-label">
-        账户余额 <span>{account.currency}</span>
-      </div>
-      <div className="balance-value">{financialAmount(account.balance, account.currency)}</div>
-      <div className="account-meta">
-        <span>今日消费</span>
-        <strong>{financialAmount(account.today_used, account.currency)}</strong>
-      </div>
-      <div className="account-meta">
-        <span>累计消费</span>
-        <strong>{financialAmount(account.used, account.currency)}</strong>
-      </div>
-      <div className="account-meta account-check-time">
-        <span>上次采集时间</span>
-        <strong>
-          {account.checked_at ? (
-            <time
-              dateTime={account.checked_at}
-              title={date(account.checked_at)}
-            >
-              {relativeTime(account.checked_at)}
-            </time>
-          ) : (
-            "尚未采集"
-          )}
-        </strong>
-      </div>
-      {openChannels && (
-        <div className="account-meta account-channel-entry">
-          <span>转发渠道</span>
-          <button
-            className="text-button"
-            aria-label={`管理 ${account.name} 的渠道`}
-            onClick={openChannels}
-          >
-            {channelCount} 条渠道
-            <ChevronRight size={14} />
-          </button>
+      <dl className="account-balances">
+        <div className="account-balance">
+          <dt>账户余额{account.currency && ` · ${account.currency}`}</dt>
+          <dd className="financial-number" data-negative={account.balance != null && account.balance < 0}>{financialAmount(account.balance, account.currency)}</dd>
         </div>
-      )}
+        <div>
+          <dt>今日消费</dt>
+          <dd className="financial-number">{financialAmount(account.today_used, account.currency)}</dd>
+        </div>
+        <div>
+          <dt>累计消费</dt>
+          <dd className="financial-number">{financialAmount(account.used, account.currency)}</dd>
+        </div>
+      </dl>
+      <div className="account-meta">
+        <span className="account-check-time">
+          {account.checked_at ? (
+            <>采集于 <time dateTime={account.checked_at} title={date(account.checked_at)}>{relativeTime(account.checked_at)}</time></>
+          ) : "尚未采集"}
+        </span>
+        {openChannels && (
+          <button className="text-button" aria-label={`管理 ${account.name} 的渠道`} onClick={openChannels}>
+            {channelCount} 条转发渠道 <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       <AccountGroups account={account} />
       <AccountCollection account={account} />
       {account.last_error && <p className="card-error">{account.last_error}</p>}
       {account.warnings && <p className="card-warning">{account.warnings}</p>}
       <div className="account-card-bottom">
-        {actions || (
-          <button className="text-button" onClick={onClick}>
-            管理
-            <ChevronRight size={14} />
-          </button>
-        )}
-      </div>
-      <div className="account-card-monitor">
         <Button
           className="text-button"
           busy={monitorBusy}
@@ -198,7 +182,12 @@ function AccountCard({
             (account.enabled ? <Pause size={14} /> : <Play size={14} />)}
           {account.enabled ? "暂停监控" : "恢复监控"}
         </Button>
-        <span>{account.enabled ? "正在监控" : "监控、关联渠道与模型路由已暂停"}</span>
+        {actions || (
+          <button className="text-button" onClick={onClick}>
+            管理
+            <ChevronRight size={14} />
+          </button>
+        )}
       </div>
     </article>
   );
@@ -676,7 +665,7 @@ export function AccountDetail({
   return (
     <Dialog title={account.name} close={close}>
       {account.warnings && <p className="card-warning">{account.warnings}</p>}
-      <div className="tabs">
+      <div className="balance-period account-detail-tabs" role="group" aria-label="账户详情分类">
         {[
           ["history", "余额历史"],
           ["rates", "倍率"],
@@ -685,7 +674,7 @@ export function AccountDetail({
         ].map(([id, label]) => (
           <button
             key={id}
-            className={tab === id ? "selected" : ""}
+            aria-pressed={tab === id}
             onClick={() => setTab(id)}
           >
             {label}
@@ -699,9 +688,9 @@ export function AccountDetail({
             <thead>
               <tr>
                 <th>采集时间</th>
-                <th>余额</th>
-                <th>当日消费</th>
-                <th>累计消费</th>
+                <th className="amount-column">余额</th>
+                <th className="amount-column">当日消费</th>
+                <th className="amount-column">累计消费</th>
                 <th>状态</th>
               </tr>
             </thead>
@@ -709,11 +698,11 @@ export function AccountDetail({
               {history.map((row) => (
                 <tr key={row.id}>
                   <td>{date(row.created_at)}</td>
-                  <td>
+                  <td className="financial-number amount-column">
                     {financialAmount(row.balance, row.currency)}
                   </td>
-                  <td>{financialAmount(row.today_used, row.currency)}</td>
-                  <td>{financialAmount(row.used, row.currency)}</td>
+                  <td className="financial-number amount-column">{financialAmount(row.today_used, row.currency)}</td>
+                  <td className="financial-number amount-column">{financialAmount(row.used, row.currency)}</td>
                   <td>
                     <Badge status={row.status} />
                   </td>

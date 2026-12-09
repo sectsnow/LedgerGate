@@ -156,7 +156,7 @@ export function Models({
                 <p>{strategyNames[group.strategy]} · {group.routes.length} 条路由</p>
                 {section.recent && <p>近 24 个小时段 · {recentUsage?.find(item => item.name === group.name)?.requests.toLocaleString("zh-CN")} 次请求</p>}
                 <GroupRoutingSummary group={group} runtime={routing.states[group.id]} channels={data.channels} />
-                {!usable && <span className="model-paused-state">已暂停 · 暂无可用路由</span>}
+                {!usable && <span className="badge low model-paused-state">已暂停 · 暂无可用路由</span>}
                 <ModelPrice group={group} brief />
                 <details className="model-details">
                   <summary>详细信息</summary>
@@ -504,6 +504,7 @@ export function GroupForm({
           )}
           <Field label="输入价格（美元 / 百万 Token）">
             <input
+              className="financial-number"
               disabled={priceMode === "auto"}
               required
               type="number"
@@ -515,6 +516,7 @@ export function GroupForm({
           </Field>
           <Field label="输出价格（美元 / 百万 Token）">
             <input
+              className="financial-number"
               disabled={priceMode === "auto"}
               required
               type="number"
@@ -525,13 +527,13 @@ export function GroupForm({
             />
           </Field>
           <Field label="缓存读取价格（美元 / 百万 Token）" hint="留空表示未知；0 表示免费。">
-            <input disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheReadPrice} placeholder="未提供" onChange={(event) => setCacheReadPrice(event.target.value)} />
+            <input className="financial-number" disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheReadPrice} placeholder="未提供" onChange={(event) => setCacheReadPrice(event.target.value)} />
           </Field>
           <Field label="缓存写入 5分钟（美元 / 百万 Token）" hint="用于默认缓存写入。">
-            <input disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheWritePrice} placeholder="未提供" onChange={(event) => setCacheWritePrice(event.target.value)} />
+            <input className="financial-number" disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheWritePrice} placeholder="未提供" onChange={(event) => setCacheWritePrice(event.target.value)} />
           </Field>
           <Field label="缓存写入 1小时（美元 / 百万 Token）" hint="上游报告 1 小时缓存写入时使用。">
-            <input disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheWrite1hPrice} placeholder="未提供" onChange={(event) => setCacheWrite1hPrice(event.target.value)} />
+            <input className="financial-number" disabled={priceMode === "auto"} type="number" min="0" max="1000000" step="0.000001" value={cacheWrite1hPrice} placeholder="未提供" onChange={(event) => setCacheWrite1hPrice(event.target.value)} />
           </Field>
         </div>
         <div className="route-editor-heading">

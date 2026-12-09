@@ -76,7 +76,7 @@ export default function DataTransferPanel({ changed }: { changed: (settingsImpor
   }
   return <section className="panel data-transfer-panel">
     <div className="panel-heading"><div><h2 className="icon-heading"><ArrowLeftRight size={18} aria-hidden="true" />数据导入与导出</h2><p>按需迁移配置。消费、请求记录和监控历史通过完整备份恢复。</p></div></div>
-    <div className="transfer-tabs" role="group" aria-label="数据迁移方式">{([["export", "导出数据", Download], ["import", "导入数据", Upload]] as const).map(([value, title, Icon]) => <button type="button" className="secondary" key={value} aria-pressed={tab === value} disabled={busy} onClick={() => { setTab(value); setError(""); setMessage(""); }}><Icon size={15} />{title}</button>)}</div>
+    <div className="balance-period transfer-tabs" role="group" aria-label="数据迁移方式">{([["export", "导出数据", Download], ["import", "导入数据", Upload]] as const).map(([value, title, Icon]) => <button type="button" key={value} aria-pressed={tab === value} disabled={busy} onClick={() => { setTab(value); setError(""); setMessage(""); }}><Icon size={15} aria-hidden="true" />{title}</button>)}</div>
     {tab === "export" ? <form className="transfer-form" onSubmit={async event => {
       event.preventDefault();
       const invalid = backupPasswordError(exportPassword);

@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Activity, Coins, Receipt, Wallet } from "lucide-react";
 import type { AccountRow, AccountSummary, Data, RequestDay } from "./api";
 
-import { Stat, financialAmount } from "./WorkspaceStats";
+import { Stat, StatsLoading, financialAmount } from "./WorkspaceStats";
 import { api } from "./api";
 import { costCoverageText } from "./qualityMetrics";
 
@@ -271,11 +271,11 @@ function BalanceOverview({
             <strong className="balance-tooltip-date">
               <time dateTime={point.date}>{Number(point.date.slice(5, 7))}月{Number(point.date.slice(8, 10))}日</time>
             </strong>
-            <div className="balance-tooltip-row balance-tooltip-balance">
-              <span>{point.balance !== null && point.balance_accounts < summary.accounts ? "余额（部分）：" : "余额："}</span><b>{financialAmount(balances[active], currency)}</b>
+            <div className="balance-tooltip-row">
+              <span>{point.balance !== null && point.balance_accounts < summary.accounts ? "余额（部分）：" : "余额："}</span><b className="financial-number">{financialAmount(balances[active], currency)}</b>
             </div>
-            <div className="balance-tooltip-row balance-tooltip-consumption">
-              <span>{point.consumption !== null && point.consumption_accounts < summary.accounts ? "消费（部分）：" : "消费："}</span><b>{financialAmount(consumption[active], currency)}</b>
+            <div className="balance-tooltip-row">
+              <span>{point.consumption !== null && point.consumption_accounts < summary.accounts ? "消费（部分）：" : "消费："}</span><b className="financial-number">{financialAmount(consumption[active], currency)}</b>
             </div>
             {(point.balance_accounts < summary.accounts || point.consumption_accounts < summary.accounts) && (
               <small>余额已采集 {point.balance_accounts}/{summary.accounts} · 消费已采集 {point.consumption_accounts}/{summary.accounts}</small>
@@ -296,7 +296,7 @@ function BalanceOverview({
             />
             <strong>{account.name}</strong>
             <span>
-              {financialAmount(account.balance, account.currency)} · 今日 {financialAmount(account.today_used, account.currency)}
+              <span className="financial-number">{financialAmount(account.balance, account.currency)}</span> · 今日 <span className="financial-number">{financialAmount(account.today_used, account.currency)}</span>
             </span>
           </div>
         ))}
@@ -346,7 +346,7 @@ export function AccountFinance({ data }: { data: Data }) {
   return (
     <>
       {error && <p className="form-error" role="alert">{error}</p>}
-      {!report ? loading && <p role="status">正在读取账户资产与消费…</p> : <>
+      {!report ? loading && <StatsLoading label="正在读取账户资产与消费…" /> : <>
       {summaries.length > 1 && (
         <div className="finance-currency">
           <label htmlFor={currencyId}>统计单位</label>
@@ -366,7 +366,7 @@ export function AccountFinance({ data }: { data: Data }) {
       <div className="stats-grid finance-stats">
         <Stat
           label="总余额"
-          tone="balance"
+          tone={summary?.balance != null && summary.balance < 0 ? "danger" : "balance"}
           value={financialAmount(summary?.balance ?? null, unit)}
           icon={<Wallet size={18} />}
           note={
@@ -399,14 +399,30 @@ export function AccountFinance({ data }: { data: Data }) {
       {rows.length > 0 && <>
         <section className="panel account-finance-panel">
           <div className="panel-heading"><div><h2>账户消费预测</h2><p>最近 7 个完整自然日，至少 3 天有上游消费数据才估算。</p></div></div>
-          <div className="table-scroll"><table><thead><tr><th>账户</th><th>余额</th><th>日均消费</th><th>预计月消费</th><th>剩余天数</th><th>预计耗尽日期</th></tr></thead><tbody>
-            {rows.map(row => <tr key={row.account_id}><td>{row.name}<small className="table-sub">有效样本 {row.forecast_samples}/7 天</small></td><td>{financialAmount(row.balance, row.currency)}</td><td>{financialAmount(row.average_daily, row.currency)}</td><td>{financialAmount(row.projected_month, row.currency)}</td><td>{row.remaining_days == null ? "—" : row.remaining_days.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}</td><td>{row.depletion_date ?? "—"}</td></tr>)}
+          <div className="table-scroll"><table><thead><tr><th>账户</th><th className="amount-column">余额</th><th className="amount-column">日均消费</th><th className="amount-column">预计月消费</th><th>剩余天数</th><th>预计耗尽日期</th></tr></thead><tbody>
+            {rows.map(row => (
+              <tr key={row.account_id}>
+                <td>{row.name}<small className="table-sub">有效样本 {row.forecast_samples}/7 天</small></td>
+                <td className="financial-number amount-column">{financialAmount(row.balance, row.currency)}</td>
+                <td className="financial-number amount-column">{financialAmount(row.average_daily, row.currency)}</td>
+                <td className="financial-number amount-column">{financialAmount(row.projected_month, row.currency)}</td>
+                <td>{row.remaining_days == null ? "—" : row.remaining_days.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}</td>
+                <td>{row.depletion_date ?? "—"}</td>
+              </tr>
+            ))}
           </tbody></table></div>
         </section>
         <section className="panel account-finance-panel" aria-busy={loading}>
           <div className="panel-heading"><div><h2>账户费用对账</h2><p>{report.start} 至 {report.end} · 北京时间完整自然日{loading && " · 正在读取…"}</p></div><div className="balance-period" role="group" aria-label="费用对账时段">{[7, 14, 30].map(option => <button type="button" key={option} aria-pressed={days === option} onClick={() => setDays(option)}>{option} 天</button>)}</div></div>
-          <div className="table-scroll"><table><thead><tr><th>账户</th><th>上游已采集消费</th><th>网关已知估算（美元）</th><th>差额（美元）</th></tr></thead><tbody>
-            {rows.map(row => <tr key={row.account_id}><td>{row.name}</td><td>{financialAmount(row.actual, row.currency)}<small className="table-sub">覆盖 {row.actual_days}/{report.days} 天</small></td><td>{financialAmount(row.known_costs ? row.estimated_micros / 1e6 : null, "USD")}<small className="table-sub">已核算 {row.known_costs}/{row.attempts} 次尝试{row.first_attempt_date && ` · 自 ${row.first_attempt_date}`}</small></td><td>{financialAmount(row.difference, "USD")}</td></tr>)}
+          <div className="table-scroll"><table><thead><tr><th>账户</th><th className="amount-column">上游已采集消费</th><th className="amount-column">网关已知估算（美元）</th><th className="amount-column">差额（美元）</th></tr></thead><tbody>
+            {rows.map(row => (
+              <tr key={row.account_id}>
+                <td>{row.name}</td>
+                <td className="amount-column"><span className="financial-number">{financialAmount(row.actual, row.currency)}</span><small className="table-sub">覆盖 {row.actual_days}/{report.days} 天</small></td>
+                <td className="amount-column"><span className="financial-number">{financialAmount(row.known_costs ? row.estimated_micros / 1e6 : null, "USD")}</span><small className="table-sub">已核算 {row.known_costs}/{row.attempts} 次尝试{row.first_attempt_date && ` · 自 ${row.first_attempt_date}`}</small></td>
+                <td className="financial-number amount-column" data-negative={row.difference != null && row.difference < 0} data-positive={row.difference != null && row.difference > 0}>{financialAmount(row.difference, "USD")}</td>
+              </tr>
+            ))}
           </tbody></table></div>
           <p className="quality-note">差额为美元账户完整采集的上游消费减去已知网关估算。上游消费也可能包含账户直连请求、模型测试或其他扣费。</p>
         </section>

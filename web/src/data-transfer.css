@@ -1,14 +1,13 @@
 .data-transfer-panel { margin-bottom: 24px; }
-.transfer-tabs, .transfer-form, .transfer-feedback { margin: 0 24px 24px; }
-.transfer-tabs, .transfer-actions, .transfer-import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
-.transfer-tabs button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.transfer-tabs, .transfer-form, .transfer-feedback { margin: 0 var(--card-padding) var(--card-padding); }
+.transfer-actions, .transfer-import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
 .transfer-form { display: grid; gap: 16px; }
 .transfer-fieldset { min-width: 0; border: 0; padding: 0; }
 .transfer-fieldset legend { margin-bottom: 8px; color: var(--text-muted); font-size: 12px; }
 .transfer-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .transfer-category { display: flex; align-items: flex-start; gap: 8px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-control); cursor: pointer; min-width: 0; }
 .transfer-category.chosen { background: var(--accent-soft); border-color: var(--accent-mid); }
-.transfer-category input { width: 15px; height: 15px; margin-top: 2px; flex-shrink: 0; accent-color: var(--accent); }
+.transfer-category input { margin-top: 2px; flex-shrink: 0; }
 .transfer-category > span:not(.transfer-count) { flex: 1; min-width: 0; }
 .transfer-category strong { font-size: 12px; font-weight: 500; }
 .transfer-category small { display: block; margin-top: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
@@ -26,4 +25,4 @@
 .transfer-preview .transfer-hint { margin-top: 8px; }
 .transfer-feedback { font-size: 12px; color: var(--text-muted); line-height: 1.8; }
 .transfer-feedback.form-error { color: var(--warning); }
-@media (max-width: 580px) { .transfer-tabs, .transfer-form, .transfer-feedback { margin-left: 16px; margin-right: 16px; } .transfer-categories { grid-template-columns: minmax(0, 1fr); } .transfer-category { padding: 8px; } }
+@media (max-width: 580px) { .transfer-categories { grid-template-columns: minmax(0, 1fr); } .transfer-category { padding: 8px; } }

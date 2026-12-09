@@ -4,6 +4,17 @@ import type {DataTone} from "./themes";
 export const compact=(value:number)=>value.toLocaleString("zh-CN",{notation:"compact",maximumFractionDigits:1});
 export const money=(value:number|null)=>value==null ? "—" : value.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:4});
 
+export function StatsLoading({ label, overview = false }: { label: string; overview?: boolean }) {
+  return (
+    <div className="stats-loading" role="status">
+      <p>{label}</p>
+      <div className={`stats-grid ${overview ? "panel dashboard-stats" : "finance-stats"}`} aria-hidden="true">
+        {Array.from({ length: 3 }, (_, index) => <div className="stat-card" key={index} />)}
+      </div>
+    </div>
+  );
+}
+
 export function Stat({
   label,
   value,

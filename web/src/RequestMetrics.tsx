@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
-import { ArrowRight, BrainCircuit, ChevronRight, CircleAlert, Clock3, Coins, FileInput, FileOutput, FileText, Gauge, HardDriveDownload, HardDriveUpload, KeyRound, Network, Percent, Radio, ReceiptText, Timer } from "lucide-react";
+import { ArrowRight, BrainCircuit, ChevronRight, CircleAlert, Clock3, KeyRound, Radio, ReceiptText } from "lucide-react";
 import { protocolNames, type ChannelRow, type RequestLog } from "./api";
 import type { DataTone } from "./themes";
 import { averageOutputTPS, requestTiming } from "./requestTiming";
 import { requestEndLabel } from "./requestEnd";
 import RequestIPLocation from "./RequestIPLocation";
+import { Badge } from "./WorkspaceControls";
 import "./request-metrics.css";
 
 const exact = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -12,8 +13,26 @@ const money = (micros: number) => `$${(micros / 1e6).toFixed(6)}`;
 const duration = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false });
 
-function Metric({ icon, label, value, title, tone = "traffic" }: { icon: ReactNode; label: string; value: ReactNode; title?: string; tone?: DataTone }) {
-  return <span className="request-metric" title={title} data-tone={tone}><span className="request-metric-icon">{icon}</span><span><small>{label}</small><strong>{value}</strong></span></span>;
+function Metric({ icon, label, value, title, tone = "traffic" }: { icon?: ReactNode; label: string; value: ReactNode; title?: string; tone?: DataTone }) {
+  return <span className="request-metric" title={title} data-tone={tone}>{icon && <span className="request-metric-icon">{icon}</span>}<span><small>{label}</small><strong>{value}</strong></span></span>;
+}
+
+export function RequestStatusBadge({ row, showCode = false }: { row: RequestLog; showCode?: boolean }) {
+  let status = "pending";
+  let label = "进行中";
+  if (row.state === "interrupted") {
+    status = "failed";
+    label = "已中断";
+  } else if (row.state === "streaming") {
+    label = requestTiming(row).firstContentMS == null ? "已接收响应" : "输出中";
+  } else if (row.status === 0 && row.retry_at) {
+    label = "等待重试";
+  } else if (row.state !== "running" && row.status > 0) {
+    status = row.status >= 400 ? "failed" : "ok";
+    label = row.status === 499 ? "客户端断开" : row.status >= 400 ? "失败" : "成功";
+  }
+  const title = row.status === 499 ? "客户端请求已取消或下游连接写入失败，不一定是用户主动取消；上游仍可能计费。" : undefined;
+  return <Badge status={status} title={title}>{label}{showCode && row.status > 0 && ` · ${row.status}`}</Badge>;
 }
 
 function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
@@ -24,7 +43,10 @@ function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
   const partial = row.cost_status === "partial";
   const total = row.cost_status === "unknown" ? unavailable : money(row.cost_micros);
   const finalCost = detail?.attempt_cost_micros ?? (row.attempts <= 1 || row.metrics_version < 3 ? row.cost_status === "unknown" ? null : row.cost_micros : null);
-  if (row.summary_only || !detail) return <div className="request-log-footer"><span>{pending ? "请求进行中，费用尚未确定。" : partial ? `已知费用小计 ${total}，部分尝试费用未知。` : `费用估算 ${total}，以上游账单为准。`}</span>{row.finished_at && <time dateTime={row.finished_at}>结束于 {date(row.finished_at)}</time>}</div>;
+  if (row.summary_only || !detail) {
+    if (pending) return null;
+    return <div className="request-log-footer"><span>{partial ? "已知费用小计" : "费用估算"} <span className="financial-number">{total}</span>{partial ? "，部分尝试费用未知。" : "，以上游账单为准。"}</span>{row.finished_at && <time dateTime={row.finished_at}>结束于 {date(row.finished_at)}</time>}</div>;
+  }
   const read = Math.min(Math.max(row.cache_read_tokens, 0), Math.max(row.input_tokens, 0));
   const write = Math.min(Math.max(row.cache_write_tokens, 0), Math.max(row.input_tokens - read, 0));
   const write1h = Math.min(Math.max(row.cache_write_1h_tokens, 0), write);
@@ -41,20 +63,25 @@ function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
       <div className="request-fee-content">
         <p className="request-log-note">{detail.source === "manual" ? "手动价格" : detail.source || "价格来源未记录"}{detail.reference ? " · 公开参考价" : ""}{detail.price_model && ` · ${detail.price_model}`}{detail.source_url && <> · <a href={detail.source_url} target="_blank" rel="noreferrer">查看来源</a></>}</p>
         {detail.mode === "token" ? (
-          <div className="table-scroll"><table className="request-fee-table"><thead><tr><th>项目</th><th>Token 数</th><th>美元 / 百万 Token</th><th>基础估算</th></tr></thead><tbody>
+          <div className="table-scroll"><table className="request-fee-table"><thead><tr><th>项目</th><th>Token 数</th><th className="amount-column">美元 / 百万 Token</th><th className="amount-column">基础估算</th></tr></thead><tbody>
             {lines.map(line => {
               const fallback = line.rate == null && line.fallback && line.tokens > 0;
               const rate = fallback ? detail.rates.input : line.rate;
-              return <tr key={line.label}><td>{line.label}{fallback && <small>按普通输入价估算</small>}</td><td>{usageKnown ? exact(line.tokens) : missingUsage}</td><td>{rate == null ? "未提供" : `$${(rate / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`}</td><td>{!usageKnown ? unavailable : line.tokens === 0 ? "$0.000000" : rate == null ? unavailable : `$${(line.tokens * rate / 1e12).toFixed(9)}`}</td></tr>;
+              return <tr key={line.label}>
+                <td>{line.label}{fallback && <small>按普通输入价估算</small>}</td>
+                <td>{usageKnown ? exact(line.tokens) : missingUsage}</td>
+                <td className="financial-number amount-column">{rate == null ? "未提供" : `$${(rate / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`}</td>
+                <td className="financial-number amount-column">{!usageKnown ? unavailable : line.tokens === 0 ? "$0.000000" : rate == null ? unavailable : `$${(line.tokens * rate / 1e12).toFixed(9)}`}</td>
+              </tr>;
             })}
           </tbody></table></div>
-        ) : <p>{detail.mode === "request" ? `按次计价 · ${detail.unit_price == null ? "单价未提供" : money(detail.unit_price) + " / 次"}` : "当前用量不足以核算图片或视频费用。"}</p>}
+        ) : <p>{detail.mode === "request" ? <>按次计价 · {detail.unit_price == null ? "单价未提供" : <><span className="financial-number">{money(detail.unit_price)}</span> / 次</>}</> : "当前用量不足以核算图片或视频费用。"}</p>}
         <div className="request-fee-total">
-          <span>{detail.rates_include_multiplier ? "单价合计（已含倍率）" : "基础估算"} <strong>{finalCost == null ? unavailable : money(detail.base_cost_micros)}</strong></span>
+          <span>{detail.rates_include_multiplier ? "单价合计（已含倍率）" : "基础估算"} <strong className="financial-number">{finalCost == null ? unavailable : money(detail.base_cost_micros)}</strong></span>
           <span>渠道倍率 <strong>{detail.multiplier == null ? "未提供" : `${detail.multiplier}×`}</strong>{detail.rate_group && ` · ${detail.rate_group}`}</span>
           <span>{detail.rates_include_multiplier ? "单价已含倍率，不再重复相乘" : detail.multiplier_applied ? "已应用倍率" : detail.source === "manual" ? "手动单价，不额外乘倍率" : detail.multiplier_stale ? "倍率过期，暂用基础估算" : "未应用倍率"}</span>
-          {row.attempts > 1 && row.metrics_version >= 3 && <span>最终尝试估算 <strong>{finalCost == null ? unavailable : money(finalCost)}</strong></span>}
-          <span>{partial ? "已知费用小计" : "本次费用估算"} <strong>{total}</strong></span>
+          {row.attempts > 1 && row.metrics_version >= 3 && <span>最终尝试估算 <strong className="financial-number">{finalCost == null ? unavailable : money(finalCost)}</strong></span>}
+          <span>{partial ? "已知费用小计" : "本次费用估算"} <strong className="financial-number">{total}</strong></span>
         </div>
         {!pending && row.cost_status === "unknown" && <p className="request-log-note">{!usageKnown ? "用量缺失或无效，无法估算费用。" : "当前计价信息不足，无法估算费用。"}已结束请求不会自动补算，以上游账单为准。</p>}
         {partial && <p className="request-log-note">部分上游尝试的费用未知。已知金额计入网关预算。</p>}
@@ -77,23 +104,30 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
   const tps = known ? averageOutputTPS(row.output_tokens, row.duration_ms) : null;
   const hit = known && row.cache_read_recorded && row.input_tokens > 0 ? Math.min(row.cache_read_tokens, row.input_tokens) / row.input_tokens * 100 : null;
   const channelName = row.channel_name || channel?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
-  const channelLabel = row.account_name ? `${row.account_name} / ${channelName}` : channelName;
+  const channelLabel = row.account_name && row.account_name !== channelName ? `${row.account_name} / ${channelName}` : channelName;
   const showRouting = row.routing_reason && (detail || !["按优先级选择可用成员", "按权重分配到此成员", "使用手动选定的成员", "备用亲和期内继续使用当前成员"].includes(row.routing_reason));
-  const status = row.state === "interrupted" ? "已中断" : row.status === 0 && row.retry_at ? "等待重试" : row.state === "streaming" ? timing.firstContentMS == null ? "已接收响应" : "输出中" : row.status === 0 ? "进行中" : row.status === 499 ? "客户端断开" : row.status < 400 ? "成功" : "失败";
-  const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : `${money(row.cost_micros)}${row.cost_status === "partial" ? "（部分）" : ""}`;
+  const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : <><span className="financial-number">{money(row.cost_micros)}</span>{row.cost_status === "partial" && "（部分）"}</>;
   return (
     <article className={`request-log-card${small ? " request-log-compact" : ""}`} aria-label={`${row.model || "无模型"} 请求 ${row.request_id}`}>
       <div className="request-log-heading">
-        <div className="request-log-symbol"><Network size={21} /></div>
         <div className="request-log-chain">
-          <span className="request-protocol">{protocolNames[row.protocol] || row.protocol || "未知协议"}</span><strong>{row.model || "无模型"}</strong>
-          {row.reasoning_effort && <span className="request-reasoning" title="请求的推理强度"><BrainCircuit size={14} />{row.reasoning_effort}</span>}
+          <strong>{row.model || "无模型"}</strong><span className="badge">{protocolNames[row.protocol] || row.protocol || "未知协议"}</span>
+          {row.reasoning_effort && <span className="badge" data-tone="usage" title="请求的推理强度"><BrainCircuit size={14} aria-hidden="true" />{row.reasoning_effort}</span>}
           <ArrowRight size={16} className="request-chain-arrow" />
-          {row.upstream_protocol !== row.protocol && <span className="request-protocol">{protocolNames[row.upstream_protocol] || row.upstream_protocol || "未记录协议"}</span>}
-          <span className="request-channel" title={channelLabel}>{channelLabel}</span><code title={row.upstream_model}>{row.upstream_model || "未记录上游模型"}</code>
+          {row.upstream_protocol !== row.protocol && <span className="badge">{protocolNames[row.upstream_protocol] || row.upstream_protocol || "未记录协议"}</span>}
+          <span className="badge request-channel" title={channelLabel}><span>{channelLabel}</span></span>
+          {(detail || row.upstream_model !== row.model) && <code title={row.upstream_model}>{row.upstream_model || "未记录上游模型"}</code>}
         </div>
-        <span className={`request-result ${row.status >= 400 ? "failed" : row.status === 0 ? "running" : "completed"}`} title={row.status === 499 ? "客户端请求已取消或下游连接写入失败，不一定是用户主动取消；上游仍可能计费。" : undefined}>{status}{row.status > 0 && ` · ${row.status}`}</span>
+        <RequestStatusBadge row={row} showCode />
         {children}
+      </div>
+      <div className="request-log-metrics">
+        <Metric label="总耗时" value={duration(row.duration_ms)} />
+        <Metric label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
+        {!small && <Metric label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入，以下缓存数量已包含在总量中。" />}
+        {!small && <Metric label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />}
+        <Metric label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
+        <Metric tone="cost" label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
       </div>
       <div className="request-log-context">
         <Metric icon={<Clock3 size={16} />} label={modern ? "开始时间" : "记录时间"} value={date(row.started_at || row.created_at)} />
@@ -101,18 +135,15 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
         <RequestIPLocation ip={row.client_ip} />
         <Metric icon={<Radio size={16} />} label="请求方式" value={`${row.stream ? "流式 SSE" : "非流式"} · 尝试 ${row.attempts} 次`} />
       </div>
-      <div className="request-log-metrics">
-        <Metric icon={<Timer size={16} />} label="总耗时" value={duration(row.duration_ms)} />
-        <Metric icon={<Radio size={16} />} label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
-        {!small && <Metric tone="usage" icon={<FileInput size={16} />} label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入，以下缓存数量已包含在总量中。" />}
-        {!small && <Metric tone="usage" icon={<FileText size={16} />} label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />}
-        {!small && <Metric tone="usage" icon={<HardDriveDownload size={16} />} label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />}
-        {!small && <Metric tone="usage" icon={<Percent size={16} />} label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />}
-        {!small && <Metric tone="usage" icon={<HardDriveUpload size={16} />} label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />}
-        {!small && <Metric tone="usage" icon={<FileOutput size={16} />} label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />}
-        <Metric icon={<Gauge size={16} />} label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
-        <Metric tone="cost" icon={<Coins size={16} />} label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
-      </div>
+      {!small && <details className="request-cache-details" open={detail || undefined}>
+        <summary>缓存明细</summary>
+        <div className="request-cache-metrics">
+          <Metric label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />
+          <Metric label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />
+          <Metric label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />
+          <Metric label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />
+        </div>
+      </details>}
       {detail && <dl className="request-detail-timings">
         <div><dt>首字节耗时</dt><dd>{timingValue(row.first_byte_ms, "等待响应")}</dd></div>
         <div title="从收到请求到收到首段正文、公开思考文本或工具内容；加密思考不等同于可见内容。"><dt>首内容</dt><dd>{timing.firstContentMS == null && !row.stream ? "不适用" : timingValue(timing.firstContentMS, "等待输出")}</dd></div>

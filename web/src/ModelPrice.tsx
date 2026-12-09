@@ -1,6 +1,6 @@
 import type { Group, ModelPricing, PriceRates } from "./api";
 
-const format = (value: number | null | undefined) => value == null ? "未提供" : `$${(value / 1e6).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+const format = (value: number | null | undefined) => value == null ? "未提供" : <span className="financial-number">${(value / 1e6).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 })}</span>;
 
 function Rates({ rates, brief = false }: { rates: PriceRates; brief?: boolean }) {
   return (
@@ -22,7 +22,7 @@ export default function ModelPrice({ group, pricing, compact = false, brief = fa
     <div className={`model-price${compact ? " compact" : ""}${brief ? " brief" : ""}`}>
       {!known ? <p>{group.price_sync_error ? "价格未匹配" : "价格待同步"}</p> : price && price.mode !== "token" ? (
         <>
-          <p>{price.mode === "image" ? "图片计价" : price.mode === "video" ? "视频计价" : "按次计价"}{price.unit_price != null && ` · ${format(price.unit_price)} / ${unit}`}</p>
+          <p>{price.mode === "image" ? "图片计价" : price.mode === "video" ? "视频计价" : "按次计价"}{price.unit_price != null && <> · {format(price.unit_price)} / {unit}</>}</p>
           {!brief && (price.input != null || price.output != null || price.image_output != null) && <Rates rates={price} />}
         </>
       ) : <Rates rates={price || { input: group.input_price_micros, output: group.output_price_micros }} brief={brief} />}
