@@ -30,6 +30,8 @@ func TestDingtalkMarkdownEvents(t *testing.T) {
 		{"model_unavailable", "连续两次检查均无可用成员", "模型暂无可用路由", []string{"连续两次检查"}},
 		{"model_recovered", "实际网关请求已成功完成", "模型已恢复", []string{"实际网关请求已成功完成"}},
 		{"channel_recovered", "模型的实际网关请求已成功完成", "渠道已恢复", []string{"实际网关请求已成功完成"}},
+		{"backup_failed", "请检查数据目录可用空间、权限和自动备份任务状态。", "自动备份失败", []string{"数据目录可用空间", "自动备份任务状态"}},
+		{"backup_overdue", "北京时间 2026-11-23 03:00 的计划已逾期至少一小时，仍未成功备份。", "自动备份逾期", []string{`2026\-11\-23 03:00`, "逾期至少一小时"}},
 		{"test", "告警通道连接正常", "通知测试", []string{"这是一条手动测试消息", "看到此消息，说明本次测试已到达接收端"}},
 	}
 	seen := map[string]bool{}

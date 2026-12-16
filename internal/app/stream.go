@@ -32,7 +32,10 @@ func streamEventStartsOutput(event sseEvent, protocol string) bool {
 	if err != nil {
 		return false
 	}
-	body := obj(value)
+	return streamEventStartsOutputBody(event, protocol, obj(value))
+}
+
+func streamEventStartsOutputBody(event sseEvent, protocol string, body object) bool {
 	if protocol == "gemini" {
 		if reason := str(obj(body["promptFeedback"])["blockReason"]); reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
 			return true
@@ -145,14 +148,43 @@ type streamDelta struct {
 	Index int
 }
 
+type inspectedSSEEvent struct {
+	Value        any
+	ParseErr     error
+	Deltas       []streamDelta
+	Done         bool
+	HasOutput    bool
+	StartsOutput bool
+}
+
+// inspectSSEEvent 解析一次 JSON，并将同一对象交给内容、计时和输出判断。
+func inspectSSEEvent(event sseEvent, protocol string, result *completion, convert bool) (inspectedSSEEvent, error) {
+	inspection := inspectedSSEEvent{}
+	inspection.Value, inspection.ParseErr = decodeJSON([]byte(event.Data))
+	var err error
+	inspection.Deltas, inspection.Done, err = inspectEventValue(event, protocol, result, convert, inspection.Value, inspection.ParseErr)
+	if err != nil {
+		return inspection, err
+	}
+	if body, ok := inspection.Value.(map[string]any); ok && inspection.ParseErr == nil {
+		inspection.HasOutput = streamEventHasOutputBody(event, protocol, body)
+		inspection.StartsOutput = inspection.HasOutput || streamEventStartsOutputBody(event, protocol, body)
+	}
+	return inspection, nil
+}
+
 func inspectEvent(event sseEvent, protocol string, result *completion, convert bool) ([]streamDelta, bool, error) {
+	value, err := decodeJSON([]byte(event.Data))
+	return inspectEventValue(event, protocol, result, convert, value, err)
+}
+
+func inspectEventValue(event sseEvent, protocol string, result *completion, convert bool, value any, err error) ([]streamDelta, bool, error) {
 	if event.Data == "[DONE]" {
 		if protocol != "openai" {
 			return nil, false, errors.New("上游协议与 SSE 终止事件不符")
 		}
 		return nil, true, nil
 	}
-	value, err := decodeJSON([]byte(event.Data))
 	if err != nil {
 		return nil, false, errors.New("上游 SSE 数据不是合法 JSON")
 	}
@@ -174,7 +206,7 @@ func inspectEvent(event sseEvent, protocol string, result *completion, convert b
 		result.captureGeminiEnd(body)
 		return nil, false, nil
 	}
-	if id := str(body["id"]); id != "" {
+	if id := str(body["id"]); id != "" && protocol != "responses" {
 		result.ID = id
 	}
 	if body["usage"] != nil {
@@ -260,7 +292,9 @@ func inspectEvent(event sseEvent, protocol string, result *completion, convert b
 	}
 	switch kind {
 	case "response.created":
-		result.ID = str(obj(body["response"])["id"])
+		response := obj(body["response"])
+		result.ID = str(response["id"])
+		result.ConversationID = responseConversationID(response["conversation"])
 	case "response.output_text.delta":
 		if convert {
 			deltas = append(deltas, streamDelta{Text: str(body["delta"])})
@@ -286,6 +320,12 @@ func inspectEvent(event sseEvent, protocol string, result *completion, convert b
 		}
 	case "response.completed", "response.incomplete":
 		response := obj(body["response"])
+		if id := str(response["id"]); id != "" {
+			result.ID = id
+		}
+		if result.ConversationID == "" {
+			result.ConversationID = responseConversationID(response["conversation"])
+		}
 		result.applyUsage(response, protocol)
 		if str(response["status"]) == "failed" || str(response["status"]) == "cancelled" || response["error"] != nil {
 			return nil, false, errors.New("Responses 完成事件报告错误")

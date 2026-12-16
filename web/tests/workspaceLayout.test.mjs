@@ -59,3 +59,16 @@ test("首页只提示当前异常，暂停账户、手动禁用渠道和正常�
   data.channels[2].monitoring_paused=true;
   assert.equal(dashboardIssues(data,Date.parse("2026-11-25")).some(row=>row.id==="channel-3"),false);
 });
+
+test("待补记消除后概览不再提示，诊断失败仍可按请求 ID 查询",()=>{
+  const usage={pending:2,count:4,message:"用量保存失败",request_id:"req_demo"};
+  const data={overview:{accounting:{usage}},accounts:[],channels:[],alerts:{items:[]}};
+  const issues=dashboardIssues(data,Date.now());
+  assert.equal(issues.length,1);
+  assert.match(issues[0].detail,/待补记 2 次/);
+  assert.equal(issues[0].page,"requests?q=req_demo");
+  usage.pending=0;
+  assert.deepEqual(dashboardIssues(data,Date.now()),[]);
+  data.overview.accounting.diagnostics={count:1,message:"摘要保存失败",request_id:"test_detail"};
+  assert.equal(dashboardIssues(data,Date.now())[0].page,"requests?q=test_detail");
+});

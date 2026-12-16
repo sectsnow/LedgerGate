@@ -5,6 +5,7 @@ import RequestMetrics, { RequestStatusBadge } from "./RequestMetrics";
 import JsonBody from "./JsonBody";
 import { attemptStatusLabel, requestEndLabel } from "./requestEnd";
 import CopyButton from "./CopyButton";
+import GatewayRejections from "./GatewayRejections";
 import { Badge, Pagination, ProtocolBadge, SearchInput } from "./WorkspaceControls";
 import { RequestIPLocations, RequestIPLookupToolbar, RequestIPLookupError } from "./RequestIPLocation";
 
@@ -127,7 +128,10 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
 }
 
 export default function RequestHistory({ channels, dialog, revision, initialQuery = "" }: { channels: ChannelRow[]; dialog: DialogComponent; revision: number; initialQuery?: string }) {
-  const [summaryOnly, setSummaryOnly] = useState(false), [page, setPage] = useState(1);
+  const [source, setSource] = useState<"recent" | "history" | "blocked">("recent");
+  const [page, setPage] = useState(1);
+  const [fallback, setFallback] = useState(false);
+  const summaryOnly = source === "history";
   const [draft, setDraft] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState("");
@@ -139,42 +143,61 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
     const timer = setTimeout(() => {setQuery(draft.trim());setPage(1);}, 250);
     return () => clearTimeout(timer);
   }, [draft, query]);
+  const polling = !summaryOnly || (page === 1 && !query && !state);
   useEffect(() => {
-    let stopped = false;
+    if (source === "blocked") return;
+    const controller = new AbortController();
+    const { signal } = controller;
     let pending = false;
     async function load() {
       if (pending) return;
       pending = true;
       setLoading(true);
       try {
-        const params = new URLSearchParams({ q: query, state, ...(summaryOnly ? {page: String(page)} : {}) });
-        const value = await api<RequestListResult>(`/${summaryOnly ? "request-summaries" : "requests"}?${params}`);
-        if (!stopped) { setData(value); setError(""); }
-      } catch (error) { if (!stopped) setError((error as Error).message); }
-      finally { pending = false; if (!stopped) setLoading(false); }
+        const params = new URLSearchParams({ q: query, state, ...(summaryOnly ? { page: String(page) } : {}) });
+        const value = await api<RequestListResult>(`/${summaryOnly ? "request-summaries" : "requests"}?${params}`, "GET", undefined, signal);
+        if (signal.aborted) return;
+        if (!summaryOnly && !state && !value.total && query === initialQuery && /^(?:req|test)_[\w-]{20}$/.test(query) && !fallback) {
+          setFallback(true);
+          setSource("history");
+          setData(null);
+          return;
+        }
+        setData(value);
+        setError("");
+      } catch (error) { if (!signal.aborted) setError((error as Error).message); }
+      finally { pending = false; if (!signal.aborted) setLoading(false); }
     }
     void load();
-    const timer = setInterval(() => { if (!document.hidden) void load(); }, 2000);
-    return () => { stopped = true; clearInterval(timer); };
-  }, [query, state, revision, summaryOnly, page]);
+    const timer = polling ? window.setInterval(() => { if (!document.hidden) void load(); }, 2000) : undefined;
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [query, state, revision, summaryOnly, page, source, initialQuery, fallback, polling]);
   const requestIPs = data?.items.flatMap(row => row.client_ip ? [row.client_ip] : []) ?? [];
   return <RequestIPLocations key={String(summaryOnly)}>
     <div className="list-toolbar request-toolbar">
-      <div className="balance-period" role="group" aria-label="请求记录来源">{[[false,"近期与正文"],[true,"历史摘要"]].map(([flag,label]) => <button key={String(flag)} aria-pressed={summaryOnly === flag} onClick={() => {setSummaryOnly(Boolean(flag));setPage(1);setState("");setData(null);}}>{label}</button>)}</div>
-      <select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
+      <div className="balance-period" role="group" aria-label="请求记录来源">
+        {([["recent","近期与正文"],["history","历史摘要"],["blocked","网关拦截"]] as const).map(([id,label]) =>
+          <button key={id} aria-pressed={source === id} onClick={() => {
+            if (source === id) return;
+            setSource(id); setPage(1); setState(""); setData(null); setError("");
+          }}>{label}</button>)}
+      </div>
+      {source !== "blocked" && <select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
         <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
-      </select>
-      <SearchInput aria-label="搜索请求记录" placeholder="搜索 IP、模型、渠道、密钥或请求编号" value={draft} onValueChange={setDraft} />
+      </select>}
+      <SearchInput aria-label="搜索请求记录" placeholder={source === "blocked" ? "搜索状态、IP、密钥、原因或拦截编号" : "搜索 IP、模型、渠道、密钥或请求编号"} value={draft} onValueChange={setDraft} />
     </div>
+    {source === "blocked" ? <GatewayRejections query={query} revision={revision} /> : <>
+    {fallback && summaryOnly && query === initialQuery && <p className="field-hint" role="status">近期缓存中未找到此请求，已切换至历史摘要。</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <section className="request-history-panel">
       <div className="panel-heading request-history-heading"><div><h2 className="icon-heading"><FileText size={18} aria-hidden="true" />{summaryOnly ? "历史请求摘要" : "近期请求"}</h2><p>{summaryOnly ? "摘要跨重启保留，不含正文或上游错误原文；默认 7 天、5000 条，系统设置可调整。" : "已结束请求及正文最多缓存 50 条、32 MiB，进行中请求另计。正文重启后清空，摘要和用量统计保留。"}</p></div><div className="request-history-actions"><span>共 {count(data?.total)} 条 · 进行中 {count(data?.active)} 条</span>{requestIPs.length > 0 && <RequestIPLookupToolbar ips={requestIPs} />}</div></div>
       <RequestIPLookupError />
       <RequestList key={String(summaryOnly)} rows={data?.items || []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} />
       <div className="request-pagination">
-        <span>{summaryOnly && "每页 50 条 · "}每 2 秒自动刷新{loading ? " · 正在读取…" : ""}</span>
+        <span>{summaryOnly && "每页 50 条 · "}{polling ? "每 2 秒自动刷新" : "已暂停自动刷新"}{loading ? " · 正在读取…" : ""}</span>
         {summaryOnly && <Pagination page={page} pageSize={50} total={data?.total ?? 0} disabled={loading} onPageChange={setPage} />}
       </div>
-    </section>
+    </section></>}
   </RequestIPLocations>;
 }

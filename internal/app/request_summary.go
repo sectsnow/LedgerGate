@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -63,7 +64,13 @@ func diagnosticClass(status int) string {
 		return ""
 	}
 }
-func saveRequestSummary(tx *gorm.DB, log RequestLog, payload requestPayload, options RuntimeOptions) error {
+
+func saveRequestSummary(tx *gorm.DB, log RequestLog, finalAttempt *RequestLog, payload requestPayload, options RuntimeOptions) error {
+	var cacheSavingsMicros *int64
+	if baseline, actual, ok := cacheSavings(finalAttempt); ok {
+		savings := baseline - actual
+		cacheSavingsMicros = &savings
+	}
 	log.CostDetail = nil
 	log.SummaryOnly = true
 	log.Error = diagnosticClass(log.Status)
@@ -91,13 +98,14 @@ func saveRequestSummary(tx *gorm.DB, log RequestLog, payload requestPayload, opt
 		item.Reason = routingClass(item.Reason)
 		item.IncompleteReason = ""
 		item.ChannelName = shortMetadata(item.ChannelName)
+		item.AccountName = shortMetadata(item.AccountName)
 		item.Model = shortMetadata(item.Model)
 		item.UpstreamRequestID = shortMetadata(item.UpstreamRequestID)
 		item.Protocol = shortMetadata(item.Protocol)
 		item.FinishReason = ""
 		attempts = append(attempts, item)
 	}
-	body, err := json.Marshal(gin.H{"request": log, "detail": requestPayload{Available: false, Attempts: attempts}})
+	body, err := json.Marshal(gin.H{"request": log, "detail": gin.H{"available": false, "attempts": attempts}, "cache_savings_micros": cacheSavingsMicros})
 	if err != nil {
 		return err
 	}
@@ -120,6 +128,10 @@ func trimRequestSummaries(tx *gorm.DB, now time.Time, options RuntimeOptions) er
 	}
 	return tx.Where("id IN (?)", tx.Model(&RequestSummary{}).Select("id").Order("id DESC").Offset(limit).Limit(-1)).Delete(&RequestSummary{}).Error
 }
+
+// 网关与模型测试都使用 20 位 URL 安全随机串，区分大小写。
+var fullRequestID = regexp.MustCompile(`^(req|test)_[A-Za-z0-9_-]{20}$`)
+
 func (a *App) listRequestSummaries(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -137,11 +149,13 @@ func (a *App) listRequestSummaries(c *gin.Context) {
 		fail(c, 400, "摘要状态无效")
 		return
 	}
-	query := a.DB.Model(&RequestSummary{}).Where("created_at >= ?", time.Now().AddDate(0, 0, -a.runtimeOptions().digestDays()))
+	query := a.DB.WithContext(c.Request.Context()).Model(&RequestSummary{}).Where("created_at >= ?", time.Now().AddDate(0, 0, -a.runtimeOptions().digestDays()))
 	if state != "" {
 		query = query.Where("state = ?", state)
 	}
-	if q != "" {
+	if fullRequestID.MatchString(q) {
+		query = query.Where("request_id = ?", q)
+	} else if q != "" {
 		query = query.Where("instr(lower(request_id), lower(?)) > 0 OR instr(lower(model), lower(?)) > 0 OR instr(lower(channel_name), lower(?)) > 0 OR instr(lower(key_name), lower(?)) > 0 OR instr(lower(client_ip), lower(?)) > 0", q, q, q, q, q)
 	}
 	var total int64

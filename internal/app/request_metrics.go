@@ -111,12 +111,25 @@ func (t *requestTrace) recordTimings(timing requestTimings) {
 }
 
 func (timing *requestTimings) observe(event sseEvent, protocol string, received time.Time) bool {
+	value, err := decodeJSON([]byte(event.Data))
+	body, ok := value.(map[string]any)
+	return timing.observeInspection(event, protocol, received, inspectedSSEEvent{Value: value, ParseErr: err, HasOutput: err == nil && ok && streamEventHasOutputBody(event, protocol, body)})
+}
+
+func (timing *requestTimings) observeInspection(event sseEvent, protocol string, received time.Time, inspection inspectedSSEEvent) bool {
+	if inspection.ParseErr != nil {
+		return false
+	}
+	body, ok := inspection.Value.(map[string]any)
+	if !ok {
+		return false
+	}
 	changed := false
-	if timing.First.IsZero() && streamEventStartsFirstToken(event, protocol) {
+	if timing.First.IsZero() && streamEventStartsFirstTokenBody(event, protocol, body) {
 		timing.First = received
 		changed = true
 	}
-	if timing.FirstContent.IsZero() && streamEventHasOutput(event, protocol) {
+	if timing.FirstContent.IsZero() && inspection.HasOutput {
 		timing.FirstContent = received
 		changed = true
 	}
@@ -125,14 +138,16 @@ func (timing *requestTimings) observe(event sseEvent, protocol string, received 
 
 // Responses 首字沿用 Sub2API 默认语义口径；不据此提交响应或停止首输出保护。
 func streamEventStartsFirstToken(event sseEvent, protocol string) bool {
-	if protocol != "responses" {
-		return streamEventHasOutput(event, protocol)
-	}
 	value, err := decodeJSON([]byte(event.Data))
-	if err != nil {
-		return false
+	body, ok := value.(map[string]any)
+	return err == nil && ok && streamEventStartsFirstTokenBody(event, protocol, body)
+}
+
+func streamEventStartsFirstTokenBody(event sseEvent, protocol string, body object) bool {
+	if protocol != "responses" {
+		return streamEventHasOutputBody(event, protocol, body)
 	}
-	switch event.kind(obj(value)) {
+	switch event.kind(body) {
 	case "", "response.created", "response.queued", "response.in_progress", "response.metadata", "codex.rate_limits", "codex.response.metadata", "keepalive", "ping", "error", "response.failed", "response.cancelled":
 		return false
 	default:
@@ -145,7 +160,11 @@ func streamEventHasOutput(event sseEvent, protocol string) bool {
 	if err != nil {
 		return false
 	}
-	body := obj(value)
+	body, ok := value.(map[string]any)
+	return ok && streamEventHasOutputBody(event, protocol, body)
+}
+
+func streamEventHasOutputBody(event sseEvent, protocol string, body object) bool {
 	kind := event.kind(body)
 	if protocol == "gemini" {
 		return geminiHasContent(body)

@@ -600,7 +600,7 @@ func TestStreamUsageOptIn(t *testing.T) {
 				c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 				response := &http.Response{Body: io.NopCloser(strings.NewReader(streamFixture(upstreamProtocol)))}
 				application := &App{}
-				result, err := application.pipeStream(c, response, upstreamProtocol, "openai", "my-model", include)
+				result, err := application.pipeStream(c, response, upstreamProtocol, "openai", "my-model", include, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

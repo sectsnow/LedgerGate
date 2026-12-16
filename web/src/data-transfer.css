@@ -26,3 +26,7 @@
 .transfer-feedback { font-size: 12px; color: var(--text-muted); line-height: 1.8; }
 .transfer-feedback.form-error { color: var(--warning); }
 @media (max-width: 580px) { .transfer-categories { grid-template-columns: minmax(0, 1fr); } .transfer-category { padding: 8px; } }
+.automatic-backup-files { padding: 0; list-style: none; }
+.automatic-backup-files li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.automatic-backup-files small { display: block; color: var(--text-muted); }
+.automatic-backup-files .icon-label { white-space: nowrap; }

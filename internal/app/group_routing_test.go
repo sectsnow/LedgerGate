@@ -86,6 +86,48 @@ func TestGroupRoutingAffinityAndSingleProbe(t *testing.T) {
 	}
 }
 
+func TestPinnedResponsesRouteDoesNotChangeGroupSelection(t *testing.T) {
+	for _, strategy := range []string{"priority", "weighted"} {
+		t.Run(strategy, func(t *testing.T) {
+			a := &App{health: map[uint]channelState{}, routeHealth: map[uint]channelState{}, weights: map[uint]int{}}
+			group := Group{ID: 4, Strategy: strategy, Routes: []Route{{ID: 1, ChannelID: 1, Weight: 1}, {ID: 2, ChannelID: 2, Weight: 1, Priority: 1}}}
+			primary := candidate{Route: group.Routes[0], Channel: Channel{ID: 1}}
+			pinned := candidate{Route: group.Routes[1], Channel: Channel{ID: 2}}
+			var affinity time.Time
+			if strategy == "priority" {
+				if item, ok, _ := a.pickGroup(group, []candidate{primary, pinned}, nil, nil); !ok || item.Route.ID != primary.Route.ID {
+					t.Fatal("primary was not selected")
+				}
+				a.mu.Lock()
+				a.groupRouting[group.ID].AffinityPending = false
+				a.groupRouting[group.ID].AffinityUntil = time.Now().Add(time.Minute)
+				affinity = a.groupRouting[group.ID].AffinityUntil
+				a.mu.Unlock()
+			} else {
+				a.weights[primary.Route.ID], a.weights[pinned.Route.ID] = 2, -1
+			}
+			a.routeHealth[pinned.Route.ID] = channelState{Until: time.Now().Add(-time.Second)}
+			if item, ok, probe := a.pickPinnedGroup(group, []candidate{pinned}, nil, nil); !ok || !probe || item.Route.ID != pinned.Route.ID {
+				t.Fatal("pinned route was not selected for recovery")
+			}
+			if _, ok, _ := a.pickPinnedGroup(group, []candidate{pinned}, nil, nil); ok {
+				t.Fatal("pinned route allowed a concurrent recovery probe")
+			}
+			if !a.recordPinnedMemberSuccess(group, pinned, true) || !a.routeHealth[pinned.Route.ID].Until.IsZero() {
+				t.Fatal("pinned recovery left the route cooling")
+			}
+			if strategy == "priority" {
+				state := a.groupRouting[group.ID]
+				if state.Current != primary.Route.ID || !state.AffinityUntil.Equal(affinity) {
+					t.Fatal("pinned success changed the model's shared route", state)
+				}
+			} else if a.weights[primary.Route.ID] != 2 || a.weights[pinned.Route.ID] != -1 {
+				t.Fatal("pinned success changed weighted scheduling", a.weights)
+			}
+		})
+	}
+}
+
 func TestGroupRoutingAffinityInvalidationAndProbeRelease(t *testing.T) {
 	for _, change := range []string{"disabled", "deleted", "reordered", "strategy", "config", "probe_cancel"} {
 		t.Run(change, func(t *testing.T) {

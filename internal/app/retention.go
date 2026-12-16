@@ -54,10 +54,19 @@ func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
 		if err := validateRetention(setting); err != nil {
 			return err
 		}
+		if err := tx.Where("(subject LIKE 'key:%:daily:%' OR subject LIKE 'key:%:monthly:%') AND last_emitted < ?", now.AddDate(0, 0, -400)).Delete(&GatewayAlertState{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("expires_at < ?", now).Delete(&responsesRoute{}).Error; err != nil {
+			return err
+		}
 		if err := trimRequestSummaries(tx, now, setting.RuntimeOptions); err != nil {
 			return err
 		}
 		if err := tx.Where("date < ?", usageDay(now).AddDate(0, 0, -399).Format("2006-01-02")).Delete(&KeyUsageDay{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("applied_at < ?", now.AddDate(0, 0, -400)).Delete(&AccountingReceipt{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("created_at < ?", now.AddDate(0, 0, -30)).Delete(&CollectionEvent{}).Error; err != nil {

@@ -115,6 +115,30 @@ func (a *App) pickGroup(group Group, candidates []candidate, excludedRoutes, exc
 	return candidate{}, false, false
 }
 
+func (a *App) pickPinnedGroup(group Group, candidates []candidate, excludedRoutes, excludedChannels map[uint]bool) (candidate, bool, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	for _, item := range candidates {
+		health, routeHealth := a.health[item.Channel.ID], a.routeHealth[item.Route.ID]
+		if excludedRoutes[item.Route.ID] || excludedChannels[item.Channel.ID] || now.Before(health.Until) || health.Probing || now.Before(routeHealth.Until) || routeHealth.Probing {
+			continue
+		}
+		probe := !health.Until.IsZero() || !routeHealth.Until.IsZero()
+		if probe && group.Strategy == "priority" {
+			state := a.groupRouteLocked(group)
+			if state.Probe != 0 {
+				continue
+			}
+			state.Probe = item.Route.ID
+		}
+		a.reserveProbe(item.Channel.ID)
+		a.reserveRouteProbe(item.Route.ID)
+		return item, true, probe
+	}
+	return candidate{}, false, false
+}
+
 func (a *App) releaseGroupProbe(group Group, item candidate) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -162,6 +186,24 @@ func (a *App) recordMemberSuccess(group Group, item candidate, probe bool) bool 
 		state.AffinityPending = false
 		state.AffinityUntil = time.Now().Add(time.Duration(group.relayConfig().MemberAffinitySeconds) * time.Second)
 	}
+	return true
+}
+
+func (a *App) recordPinnedMemberSuccess(group Group, item candidate, probe bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !probe {
+		return false
+	}
+	if group.Strategy == "priority" {
+		state := a.groupRouting[group.ID]
+		if state == nil || state.Revision != groupRoutingRevision(group) || state.Probe != item.Route.ID {
+			return false
+		}
+		state.Probe = 0
+	}
+	delete(a.health, item.Channel.ID)
+	delete(a.routeHealth, item.Route.ID)
 	return true
 }
 

@@ -29,7 +29,7 @@ func (a *App) Router() http.Handler {
 		c.Header("Referrer-Policy", "same-origin")
 		c.Header("X-Frame-Options", "DENY")
 		bodyLimit := int64(32 << 20)
-		if c.Request.URL.Path == "/api/backup/restore" {
+		if c.Request.URL.Path == "/api/backup/restore" || c.Request.URL.Path == "/api/backup/verify" {
 			bodyLimit = backup.FileLimit + (1 << 20)
 		}
 		if c.Request.URL.Path == "/api/login" || c.Request.URL.Path == "/api/setup" || c.Request.URL.Path == "/api/admin/password" {
@@ -42,7 +42,7 @@ func (a *App) Router() http.Handler {
 		c.Next()
 	})
 	r.Use(func(c *gin.Context) {
-		if c.Request.Method != http.MethodPost || c.Request.URL.Path != "/api/backup/restore" {
+		if c.Request.Method != http.MethodPost || (c.Request.URL.Path != "/api/backup/restore" && c.Request.URL.Path != "/api/backup/verify") {
 			a.runtimeMu.RLock()
 			defer a.runtimeMu.RUnlock()
 		}
@@ -55,6 +55,7 @@ func (a *App) Router() http.Handler {
 	r.GET("/api/setup", a.setupStatus)
 	r.POST("/api/setup", a.setupAdmin)
 	r.POST("/api/backup/restore", a.restoreBackup)
+	r.POST("/api/backup/verify", a.verifyBackup)
 	r.GET("/api/widget/overview", a.widgetOverview)
 	api := r.Group("/api", a.admin)
 	api.GET("/version", a.versionInfo)
@@ -69,6 +70,7 @@ func (a *App) Router() http.Handler {
 	})
 	api.GET("/overview", a.overview)
 	api.GET("/request-summaries", a.listRequestSummaries)
+	api.GET("/gateway-rejections", a.gatewayRejections)
 	api.GET("/request-summaries/:id", a.requestSummaryDetail)
 	api.GET("/accounts/:id/collection", a.accountCollection)
 	api.GET("/widget/credential", a.widgetCredentialStatus)
@@ -85,6 +87,7 @@ func (a *App) Router() http.Handler {
 	api.PUT("/backup/automatic", a.saveBackupSchedule)
 	api.POST("/backup/automatic", a.runAutomaticBackup)
 	api.GET("/backup/automatic/:name", a.downloadAutomaticBackup)
+	api.POST("/backup/automatic/:name/verify", a.verifyAutomaticBackup)
 	api.GET("/data-transfer", a.transferCatalog)
 	api.POST("/data-transfer/export", a.exportData)
 	api.POST("/data-transfer/preview", a.previewDataImport)
@@ -124,6 +127,7 @@ func (a *App) Router() http.Handler {
 	api.POST("/channels/:id/model-tests", a.testChannelModel)
 	api.POST("/channels/:id/models/remove", a.removeChannelTestModels)
 	api.GET("/groups/routing", a.groupRuntimeStatus)
+	api.POST("/groups/preview", a.routingPreview)
 	api.GET("/groups", func(c *gin.Context) {
 		items := []Group{}
 		if err := a.DB.Preload("Routes", func(db *gorm.DB) *gorm.DB { return db.Order("priority, id") }).Order("id").Find(&items).Error; err != nil {
@@ -230,6 +234,7 @@ func (a *App) Router() http.Handler {
 	api.POST("/requests/ip-locations", a.requestIPLocations)
 	api.GET("/request-quality", a.requestQuality)
 	api.GET("/request-attempt-quality", a.requestAttemptQuality)
+	api.GET("/request-analysis", a.requestAnalysis)
 	api.GET("/requests/:id", a.requestDetail)
 	api.GET("/alerts", a.listAlerts)
 	api.GET("/announcements", a.listAnnouncements)
@@ -1008,6 +1013,7 @@ func (a *App) overview(c *gin.Context) {
 		return
 	}
 	var result struct {
+		Pending             int64
 		Requests            int64 `json:"requests"`
 		Errors              int64 `json:"errors"`
 		InputTokens         int64 `json:"input_tokens"`
@@ -1022,7 +1028,7 @@ func (a *App) overview(c *gin.Context) {
 	if scope == "dashboard" {
 		start = usageDay(now).Unix()
 	}
-	err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests, COALESCE(SUM(cost_partial_requests), 0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros), 0) AS cost_partial_micros").Scan(&result).Error
+	err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests, COALESCE(SUM(cost_partial_requests), 0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros), 0) AS cost_partial_micros, (SELECT COUNT(*) FROM accounting_retries) AS pending").Scan(&result).Error
 	if err != nil {
 		fail(c, 500, "读取统计失败")
 		return
@@ -1061,6 +1067,31 @@ func (a *App) overview(c *gin.Context) {
 	}
 	a.mu.Lock()
 	accounting := a.accounting
+	if accounting.Usage != nil {
+		usage := *accounting.Usage
+		accounting.Usage = &usage
+	}
+	if accounting.Diagnostics != nil {
+		diagnostics := *accounting.Diagnostics
+		accounting.Diagnostics = &diagnostics
+	}
 	a.mu.Unlock()
+	pending := result.Pending
+	a.accountingMu.Lock()
+	pending += int64(len(a.accountingRAM))
+	a.accountingMu.Unlock()
+	if pending > 0 {
+		if accounting.Usage == nil {
+			var retry AccountingRetry
+			if err := db.Select("request_id", "created_at").Order("created_at DESC").First(&retry).Error; err == nil {
+				accounting.Usage = &accountingFailure{Count: pending, At: retry.CreatedAt, RequestID: retry.RequestID, Message: "请求用量和预算有待补记"}
+			} else {
+				accounting.Usage = &accountingFailure{Count: pending, At: time.Now(), Message: "请求用量和预算有待补记"}
+			}
+		}
+		accounting.Usage.Pending = pending
+	} else if accounting.Usage != nil {
+		accounting.Usage.Pending = 0
+	}
 	c.JSON(200, gin.H{"requests": result.Requests, "errors": result.Errors, "input_tokens": result.InputTokens, "output_tokens": result.OutputTokens, "cost_micros": result.CostMicros, "cost_unknown_requests": result.CostUnknownRequests, "cost_partial_requests": result.CostPartialRequests, "cost_partial_micros": result.CostPartialMicros, "series": series, "activity": activity, "account_summaries": accountSummaries, "accounting": accounting})
 }

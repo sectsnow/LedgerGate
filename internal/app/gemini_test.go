@@ -181,7 +181,7 @@ func TestGeminiStreamCompletionAndFailures(t *testing.T) {
 			c, _ := gin.CreateTestContext(writer)
 			c.Request = httptest.NewRequest("POST", "/v1beta/models/test:streamGenerateContent", nil)
 			response := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(test.data))}
-			result, err := (&App{}).pipeStream(c, response, "gemini", "gemini", "alias", false)
+			result, err := (&App{}).pipeStream(c, response, "gemini", "gemini", "alias", false, nil)
 			if (err == nil) != test.success {
 				t.Fatalf("completion=%t, want %t: %v %+v", err == nil, test.success, err, result)
 			}

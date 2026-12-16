@@ -67,6 +67,28 @@
 .request-client-location .text-button { padding: 0; font-size: inherit; font-weight: 400; line-height: 1.5; }
 .request-ip-place { color: var(--text-muted); }
 .list-toolbar.request-toolbar { padding: 8px 12px; margin-bottom: 16px; }
+.request-toolbar .balance-period { max-width: 100%; flex-wrap: wrap; }
+.request-toolbar .balance-period button { white-space: nowrap; }
+.rejection-list article { display: grid; gap: 8px; padding: 14px 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.rejection-head, .rejection-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.rejection-head strong { font-size: 14px; }
+.rejection-head time, .rejection-meta { color: var(--text-muted); font-size: 12px; }
+.rejection-head time, .rejection-meta .request-detail-id { margin-left: auto; }
+.rejection-meta .request-detail-id { min-width: 0; }
+@media (max-width: 720px) {
+  .rejection-head time { flex-basis: 100%; }
+  .rejection-meta .request-detail-id { margin-left: 0; }
+}
+.cost-anomaly-analysis .table-scroll table { min-width: 800px; }
+.cost-anomaly-analysis .table-scroll th { white-space: nowrap; }
+.cost-anomaly-analysis .table-scroll :is(th, td):first-child { min-width: 9rem; max-width: 18rem; overflow-wrap: anywhere; }
+.cost-anomaly-analysis td:not(:first-child) { white-space: nowrap; }
+.cost-anomaly-analysis .analysis-channel-trends details { margin: 10px 16px; }
+.cost-anomaly-analysis .analysis-channel-trends summary { cursor: pointer; font-size: 13px; }
+
+.cost-anomaly-analysis > :is(.balance-period, .field-hint), .cost-anomaly-analysis > .analysis-channel-trends > :is(h3, .field-hint) { margin: 12px 16px; }
+.cost-anomaly-analysis .balance-period { max-width: calc(100% - 32px); flex-wrap: wrap; }
+
 .request-history-panel > .request-history-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 0 0 8px; }
 .request-history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; color: var(--text-muted); font-size: 12px; }
 .request-ip-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; }
@@ -170,3 +192,7 @@
   .request-log-context { gap: 8px 16px; }
   .request-log-context > span { min-width: 0; overflow-wrap: anywhere; }
 }
+
+.channel-trends table { min-width: 800px; }
+.channel-trends th, .channel-trends td:not(:first-child) { white-space: nowrap; }
+.channel-trends :is(th,td):first-child { min-width: 9rem; max-width: 18rem; overflow-wrap: anywhere; }

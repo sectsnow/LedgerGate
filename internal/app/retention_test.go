@@ -26,6 +26,12 @@ func TestRetentionKeepsSummaryBoundaryAndActiveCache(t *testing.T) {
 	if err := a.DB.Create(&activeDelivery).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := a.DB.Create(&AccountingReceipt{RequestID: "old-receipt", AppliedAt: now.AddDate(0, 0, -401)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Create(&AccountingRetry{RequestID: "old-pending-retry", Payload: "{}", CreatedAt: now.AddDate(0, 0, -401)}).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, age := range []int{0, 29, 30, 364, 365} {
 		at := usageDay(now).AddDate(0, 0, -age)
 		requestUsageForTest(t, a, []RequestLog{{CreatedAt: at, Status: 200, InputTokens: 100, CacheReadTokens: 40, CostMicros: 123}})
@@ -43,7 +49,7 @@ func TestRetentionKeepsSummaryBoundaryAndActiveCache(t *testing.T) {
 	for _, check := range []struct {
 		table any
 		count int64
-	}{{&RequestDay{}, 4}, {&RequestHour{}, 4}, {&Snapshot{}, 2}} {
+	}{{&RequestDay{}, 4}, {&RequestHour{}, 4}, {&Snapshot{}, 2}, {&AccountingReceipt{}, 0}, {&AccountingRetry{}, 1}} {
 		var count int64
 		if err := a.DB.Model(check.table).Count(&count).Error; err != nil || count != check.count {
 			t.Fatalf("%T count=%d want=%d err=%v", check.table, count, check.count, err)

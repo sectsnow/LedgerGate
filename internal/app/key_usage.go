@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -10,12 +11,13 @@ import (
 )
 
 type KeyUsageDay struct {
-	KeyID        uint   `json:"key_id" gorm:"primaryKey;autoIncrement:false"`
-	Date         string `json:"date" gorm:"primaryKey;size:10"`
-	Requests     int64  `json:"requests"`
-	CostMicros   int64  `json:"cost_micros"`
-	UnknownCosts int64  `json:"unknown_costs"`
-	PartialCosts int64  `json:"partial_costs" gorm:"not null;default:0"`
+	KeyID              uint   `json:"key_id" gorm:"primaryKey;autoIncrement:false"`
+	Date               string `json:"date" gorm:"primaryKey;size:10"`
+	Requests           int64  `json:"requests"`
+	CostMicros         int64  `json:"cost_micros"`
+	UnknownCosts       int64  `json:"unknown_costs"`
+	PartialCosts       int64  `json:"partial_costs" gorm:"not null;default:0"`
+	BudgetCheckPending bool   `json:"-" gorm:"not null;default:false;index:idx_key_usage_pending,where:budget_check_pending = 1"`
 }
 type keyTraffic struct {
 	Active   int
@@ -40,19 +42,37 @@ func recordKeyUsage(tx *gorm.DB, log *RequestLog) error {
 	} else if log.CostStatus == "partial" {
 		row.PartialCosts = 1
 	}
-	return incrementSummary(tx, &row, "key_usage_days", []clause.Column{{Name: "key_id"}, {Name: "date"}}, []string{"requests", "cost_micros", "unknown_costs", "partial_costs"})
+	if err := incrementSummary(tx, &row, "key_usage_days", []clause.Column{{Name: "key_id"}, {Name: "date"}}, []string{"requests", "cost_micros", "unknown_costs", "partial_costs"}); err != nil {
+		return err
+	}
+	if row.CostMicros > 0 && row.Date < usageDay(time.Now()).Format("2006-01-02") {
+		return tx.Model(&row).Where("budget_check_pending = 0").Update("budget_check_pending", true).Error
+	}
+	return nil
 }
 func (a *App) admitKeyRequest(c *gin.Context, key APIKey) bool {
+	status, reason, retry := a.keyLimit(c.Request.Context(), key, true)
+	if status == 0 {
+		return true
+	}
+	if retry != "" {
+		c.Header("Retry-After", retry)
+	}
+	a.rejectGateway(c, key, status, reason)
+	return false
+}
+
+// 模拟时仅查看当前窗口，既不占用并发名额，也不移动请求计数。
+func (a *App) keyLimit(ctx context.Context, key APIKey, reserve bool) (int, string, string) {
 	a.keyTrafficMu.Lock()
 	defer a.keyTrafficMu.Unlock()
 	now := time.Now()
 	var daily, monthly int64
 	if key.DailyBudgetMicros != nil || key.MonthlyBudgetMicros != nil {
 		var err error
-		daily, monthly, err = keyUsage(a.DB.WithContext(c.Request.Context()), key.ID, now)
+		daily, monthly, err = keyUsage(a.DB.WithContext(ctx), key.ID, now)
 		if err != nil {
-			fail(c, 503, "读取周期预算失败，请稍后重试")
-			return false
+			return 503, "读取周期预算失败，请稍后重试", ""
 		}
 	}
 	for _, limit := range []struct {
@@ -65,42 +85,46 @@ func (a *App) admitKeyRequest(c *gin.Context, key APIKey) bool {
 		{key.MonthlyBudgetMicros, monthly, time.Date(usageDay(now).Year(), usageDay(now).Month()+1, 1, 0, 0, 0, 0, usageDay(now).Location()), "本月"},
 	} {
 		if limit.budget != nil && limit.used >= *limit.budget {
-			c.Header("Retry-After", strconv.Itoa(max(1, int(time.Until(limit.reset).Seconds()))))
-			fail(c, 429, "网关密钥已达到"+limit.label+"预算上限（北京时间周期）")
-			return false
+			return 429, "网关密钥已达到" + limit.label + "预算上限（北京时间周期）", strconv.Itoa(max(1, int(time.Until(limit.reset).Seconds())))
 		}
 	}
-	if a.keyTraffic == nil {
+	if reserve && a.keyTraffic == nil {
 		a.keyTraffic = map[uint]*keyTraffic{}
 	}
-	for id, item := range a.keyTraffic {
-		if item.Active == 0 && (len(item.Accepted) == 0 || now.Sub(item.Accepted[len(item.Accepted)-1]) >= time.Minute) {
-			delete(a.keyTraffic, id)
+	if reserve {
+		for id, item := range a.keyTraffic {
+			if item.Active == 0 && (len(item.Accepted) == 0 || now.Sub(item.Accepted[len(item.Accepted)-1]) >= time.Minute) {
+				delete(a.keyTraffic, id)
+			}
 		}
 	}
 	traffic := a.keyTraffic[key.ID]
 	if traffic == nil {
 		traffic = &keyTraffic{}
-		a.keyTraffic[key.ID] = traffic
+		if reserve {
+			a.keyTraffic[key.ID] = traffic
+		}
+	}
+	if !reserve {
+		snapshot := *traffic
+		traffic = &snapshot
 	}
 	for len(traffic.Accepted) > 0 && now.Sub(traffic.Accepted[0]) >= time.Minute {
 		traffic.Accepted = traffic.Accepted[1:]
 	}
 	if key.MaxConcurrent > 0 && traffic.Active >= key.MaxConcurrent {
-		c.Header("Retry-After", "1")
-		fail(c, 429, "网关密钥已达到并发请求上限")
-		return false
+		return 429, "网关密钥已达到并发请求上限", "1"
 	}
 	if key.RequestsPerMinute > 0 && len(traffic.Accepted) >= key.RequestsPerMinute {
-		c.Header("Retry-After", strconv.Itoa(max(1, int(time.Until(traffic.Accepted[0].Add(time.Minute)).Seconds())+1)))
-		fail(c, 429, "网关密钥已达到每分钟请求上限")
-		return false
+		return 429, "网关密钥已达到每分钟请求上限", strconv.Itoa(max(1, int(time.Until(traffic.Accepted[0].Add(time.Minute)).Seconds())+1))
 	}
-	traffic.Active++
-	if key.RequestsPerMinute > 0 {
-		traffic.Accepted = append(traffic.Accepted, now)
+	if reserve {
+		traffic.Active++
+		if key.RequestsPerMinute > 0 {
+			traffic.Accepted = append(traffic.Accepted, now)
+		}
 	}
-	return true
+	return 0, "", ""
 }
 func (a *App) releaseKeyRequest(id uint) {
 	a.keyTrafficMu.Lock()

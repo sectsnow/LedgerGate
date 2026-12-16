@@ -5,18 +5,15 @@ import { ArrowLeft, ArrowUpRight, BellRing, ChartColumnIncreasing, CircleAlert, 
 import { api, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Group, type PriceSyncResult, type RuntimeOptions, type Settings } from "./api";
 import { AccountDetail, AccountForm, Accounts } from "./Accounts";
 import AdminPasswordPanel, { adminPasswordError } from "./AdminPasswordPanel";
-import BackupPanel from "./BackupPanel";
 import BrandMark from "./BrandMark";
 import BuildInfoPanel, { buildDescription } from "./BuildInfoPanel";
 import { ChannelForm, Channels } from "./Channels";
 import Dashboard from "./Dashboard";
-import DataTransferPanel from "./DataTransferPanel";
 import GenerateModels from "./GenerateModels";
 import GeoIPSettings from "./GeoIPSettings";
 import ImportChannels from "./ImportChannels";
 import LazyWorkspace from "./LazyWorkspace";
 import { MonitorHistory } from "./MonitorActivity";
-import NotificationPanel from "./NotificationPanel";
 import ProxySettings from "./ProxySettings";
 import RequestHistory from "./RequestHistory";
 import { settingsSection, type SettingsSection } from "./settingsSection";
@@ -38,6 +35,9 @@ import "./themes.css";
 import "./workspace-layout.css";
 import "./genesis.css";
 
+const BackupPanel = lazy(() => import("./BackupPanel"));
+const DataTransferPanel = lazy(() => import("./DataTransferPanel"));
+const NotificationPanel = lazy(() => import("./NotificationPanel"));
 const Analytics = lazy(() => import("./Analytics"));
 const AnalysisDetail = lazy(() => import("./AnalysisDetail"));
 const Keys = lazy(() => import("./Keys"));
@@ -534,7 +534,14 @@ function App() {
                 <WorkspaceTabs prefix="settings" tabs={settingsTabs} selected={section} label="系统设置分类" />
                 {section==="general" && <><ThemePicker value={theme} change={setTheme} /><AdminPasswordPanel /></>}
                 {section==="runtime" && <><ProxySettings key={settingsRevision} /><GeoIPSettings key={`geoip-${settingsRevision}`} /><SettingsForm key={`runtime-${settingsRevision}`} section="runtime" settings={data.settings} run={run} /></>}
-                {section==="notifications" && <><NotificationPanel key={`notifications-${settingsRevision}`} accounts={data.accounts} defaultRetries={data.settings.runtime.notification_retries} dialog={Dialog} field={Field} /><SettingsForm key={`notify-${settingsRevision}`} section="notifications" settings={data.settings} run={run} /></>}
+                {section === "notifications" && <>
+                  <LazyWorkspace key={route}>
+                    <Suspense fallback={<p role="status">正在加载通知渠道…</p>}>
+                      <NotificationPanel key={`notifications-${settingsRevision}`} accounts={data.accounts} defaultRetries={data.settings.runtime.notification_retries} dialog={Dialog} field={Field} />
+                    </Suspense>
+                  </LazyWorkspace>
+                  <SettingsForm key={`notify-${settingsRevision}`} section="notifications" settings={data.settings} run={run} />
+                </>}
                 {section==="widget" && (
                   <LazyWorkspace key={route}>
                     <Suspense fallback={<p role="status">正在加载小部件设置…</p>}>
@@ -542,7 +549,18 @@ function App() {
                     </Suspense>
                   </LazyWorkspace>
                 )}
-                {section==="data" && <><SettingsForm key={`data-${settingsRevision}`} section="data" settings={data.settings} run={run} /><DataTransferPanel changed={async settingsImported => { await refresh(); if (settingsImported) setSettingsRevision(value => value + 1); }} /><BackupPanel dialog={Dialog} /></>}
+                {section === "data" && <>
+                  <SettingsForm key={`data-${settingsRevision}`} section="data" settings={data.settings} run={run} />
+                  <LazyWorkspace key={route}>
+                    <Suspense fallback={<p role="status">正在加载数据与备份…</p>}>
+                      <DataTransferPanel changed={async settingsImported => {
+                        await refresh();
+                        if (settingsImported) setSettingsRevision(value => value + 1);
+                      }} />
+                      <BackupPanel dialog={Dialog} />
+                    </Suspense>
+                  </LazyWorkspace>
+                </>}
                 {section==="about" && <BuildInfoPanel build={data.build} frontend={version} />}
               </>}
 
@@ -551,7 +569,7 @@ function App() {
           <footer className="page-footer">
             <span>
               <Database size={13} />
-              SQLite · {workspacePollInterval(page) ? "每 15 秒刷新当前页面" : current.id==="requests" ? "请求记录每 2 秒刷新" : "按需加载，可手动刷新"}
+              SQLite · {workspacePollInterval(page) ? "每 15 秒刷新当前页面" : current.id==="requests" ? "近期请求每 2 秒刷新" : "按需加载，可手动刷新"}
             </span>
             <span className="workspace-version" title={`前端 v${version}\n${buildDescription(data?.build)}`}>
               {data?.build ? <><i aria-hidden="true" />后端 v{data.build.version}{data.build.modified && "*"}</> : "后端未确认"}

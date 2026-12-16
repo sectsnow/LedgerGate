@@ -94,6 +94,9 @@ func TestWebBackupRestoreHistoryCredentialsAndSessions(t *testing.T) {
 			h := a.Router()
 			cookie := loginForTest(t, h)
 			a.health[1] = channelState{Until: time.Now().Add(time.Hour)}
+			a.accountingMu.Lock()
+			a.accountingRAM = map[string]accountingSnapshot{"pre-restore": {Log: accountingLogSnapshot{RequestID: "pre-restore"}}}
+			a.accountingMu.Unlock()
 			w := restoreUploadForTest(t, h, cookie, raw, restoreTestPassword, "backup.lgb", "恢复", true)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"environment_managed":%t`, environmentManaged)) {
 				t.Fatal(w.Code, w.Body.String())
@@ -119,6 +122,12 @@ func TestWebBackupRestoreHistoryCredentialsAndSessions(t *testing.T) {
 			}
 			if len(a.health) != 0 || len(a.loginAttempts) != 0 {
 				t.Fatal("old runtime state survived restore")
+			}
+			a.accountingMu.Lock()
+			pendingRAM := len(a.accountingRAM)
+			a.accountingMu.Unlock()
+			if pendingRAM != 0 {
+				t.Fatal("pre-restore in-memory accounting retry survived restore")
 			}
 			for _, staleCookie := range []string{cookie, archivedCookie} {
 				if w := call(h, "GET", "/api/session", "", staleCookie); w.Code != 401 {
@@ -295,6 +304,11 @@ func TestBackupRestoreRollsBackFailedSwitch(t *testing.T) {
 	if err := os.Remove(filepath.Join(incoming, "master.key")); err != nil {
 		t.Fatal(err)
 	}
+	pending := RequestLog{RequestID: "req_restore_rollback", Status: 200, CostStatus: "estimated", CostMicros: 7, CreatedAt: time.Now()}
+	a.accountingMu.Lock()
+	a.accountingRAM = map[string]accountingSnapshot{pending.RequestID: accountingSnapshotFor(pending, nil)}
+	a.accountingMu.Unlock()
+	a.accounting.Usage = &accountingFailure{Pending: 1, RequestID: pending.RequestID}
 	a.runtimeMu.Lock()
 	err := a.replaceData(incoming, filepath.Join(workspace, "previous"))
 	a.runtimeMu.Unlock()
@@ -306,6 +320,19 @@ func TestBackupRestoreRollsBackFailedSwitch(t *testing.T) {
 	}
 	if w := call(h, "POST", "/api/login", `{"password":"test-password-12345"}`, ""); w.Code != 200 {
 		t.Fatal("original password lost", w.Code)
+	}
+	a.accountingMu.Lock()
+	pendingCount := len(a.accountingRAM)
+	a.accountingMu.Unlock()
+	if pendingCount != 1 || a.accounting.Usage == nil {
+		t.Fatal("rollback discarded pending accounting", pendingCount, a.accounting.Usage)
+	}
+	if err := a.retryAccounting(t.Context()); err != nil {
+		t.Fatal("pending accounting did not survive rollback", err)
+	}
+	var day RequestDay
+	if err := a.DB.First(&day, "date = ?", usageDay(pending.CreatedAt).Format("2006-01-02")).Error; err != nil || day.Requests != 1 || day.CostMicros != pending.CostMicros {
+		t.Fatal("pending usage was not restored exactly once", day, err)
 	}
 }
 

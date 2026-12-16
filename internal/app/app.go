@@ -59,6 +59,8 @@ type App struct {
 	geoIPMu        sync.Mutex
 	keyTrafficMu   sync.Mutex
 	keyTraffic     map[uint]*keyTraffic
+	accountingMu   sync.Mutex
+	accountingRAM  map[string]accountingSnapshot
 	notificationMu sync.Mutex
 	mu             sync.Mutex
 	// shortcut: 轮询和冷却状态保存在当前进程，部署多实例时改用共享状态。
@@ -69,6 +71,7 @@ type App struct {
 	monitoring           map[uint]bool
 	loginAttempts        map[string][]time.Time
 	activeRequests       map[uint]*requestTrace
+	rejections           []gatewayRejection
 	finishedRequests     []cachedRequest
 	finishedRequestBytes int
 	nextRequestID        uint
@@ -150,7 +153,10 @@ func open(config Config) (*App, error) {
 		return nil, err
 	}
 	keyUsageExisted := db.Migrator().HasColumn(&APIKey{}, "used_micros")
-	if err = db.AutoMigrate(&Account{}, &accountIconRecord{}, &Channel{}, &Group{}, &Route{}, &APIKey{}, &KeyUsageDay{}, &RequestSummary{}, &CollectionEvent{}, &Snapshot{}, &RequestLog{}, &RequestDetail{}, &RequestDay{}, &RequestHour{}, &RequestAttemptHour{}, &Alert{}, &AlertState{}, &GatewayAlertState{}, &Session{}, &Setting{}, &widgetCredential{}, &channelCreation{}, &SyncTask{}, &NotificationChannel{}, &NotificationDelivery{}, &BackupSchedule{}); err != nil {
+	if err = db.AutoMigrate(&Account{}, &accountIconRecord{}, &Channel{}, &Group{}, &Route{}, &APIKey{}, &KeyUsageDay{}, &RequestSummary{}, &CollectionEvent{}, &Snapshot{}, &RequestLog{}, &RequestDetail{}, &RequestDay{}, &RequestHour{}, &RequestAttemptHour{}, &Alert{}, &AlertState{}, &GatewayAlertState{}, &Session{}, &Setting{}, &widgetCredential{}, &channelCreation{}, &SyncTask{}, &NotificationChannel{}, &NotificationDelivery{}, &BackupSchedule{}, &responsesRoute{}); err != nil {
+		return nil, err
+	}
+	if err = db.AutoMigrate(&AccountingRetry{}, &AccountingReceipt{}); err != nil {
 		return nil, err
 	}
 	if !keyUsageExisted {
@@ -369,19 +375,27 @@ func (a *App) gatewayAuth(c *gin.Context) {
 		}
 	}
 	var key APIKey
-	if token == "" || a.DB.Where("digest = ? AND enabled = ?", digest(token), true).First(&key).Error != nil {
-		fail(c, 401, "网关密钥无效")
+	if token == "" {
+		a.rejectGateway(c, key, 401, "网关密钥无效")
+		return
+	}
+	if err := a.DB.WithContext(c.Request.Context()).Where("digest = ? AND enabled = ?", digest(token), true).First(&key).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			a.rejectGateway(c, APIKey{}, 401, "网关密钥无效")
+		} else {
+			a.rejectGateway(c, APIKey{}, 503, "读取网关密钥失败")
+		}
 		return
 	}
 	if key.ExpiresAt != nil && !key.ExpiresAt.After(time.Now()) {
-		fail(c, 403, "网关密钥已到期")
+		a.rejectGateway(c, key, 403, "网关密钥已到期")
 		return
 	}
 	if !a.checkKeyIP(c, key) {
 		return
 	}
 	if key.BudgetMicros != nil && key.UsedMicros >= *key.BudgetMicros {
-		fail(c, 429, "网关密钥已达到消费上限")
+		a.rejectGateway(c, key, 429, "网关密钥已达到消费上限")
 		return
 	}
 	c.Set("allowed_models", key.AllowedModels)
@@ -421,6 +435,7 @@ func (a *App) RunTasks(ctx context.Context) {
 	}
 	start(5*time.Second, a.checkDueAccounts)
 	start(5*time.Second, a.deliverAlerts)
+	start(5*time.Second, a.retryAccountingLogged)
 	start(time.Minute, a.syncDueTasks)
 	start(time.Minute, a.syncGeoIPDatabase)
 	start(time.Minute, a.syncAutomaticBackup)

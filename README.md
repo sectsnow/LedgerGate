@@ -29,13 +29,13 @@
     </td>
     <td width="50%" valign="top">
       <h3>02 · 渠道与路由</h3>
-      <p>统一模型名称，按优先级切换、加权轮询或手动选路。导入密钥、批量管理渠道，同步模型并进行单个或批量测试。</p>
+      <p>统一模型名称，按优先级切换、加权轮询或手动选路，可模拟选路。导入密钥、批量管理渠道，同步模型并进行单个或批量测试。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>03 · 多协议接入</h3>
-      <p>支持 OpenAI Chat、Responses、Anthropic Messages 与 Gemini 原生接入，保留 SSE 流式输出。前三种协议可相互转换；Gemini 使用原生协议转发。</p>
+      <p>支持 OpenAI Chat、Responses、Anthropic Messages 与 Gemini 原生接入，保留 SSE 流式输出。原生 Responses 续接固定到原渠道。前三种协议可相互转换；Gemini 使用原生协议转发。</p>
     </td>
     <td width="50%" valign="top">
       <h3>04 · 请求与费用</h3>
@@ -44,7 +44,7 @@
   </tr>
 </table>
 
-通知支持 Webhook、Telegram、Email、企业微信、钉钉、飞书和 Server酱，可接收网关预算和路由异常提醒。提供全局出站代理、凭据加密、手动及定时加密备份、网页恢复与选择性配置迁移。
+通知支持 Webhook、Telegram、Email、企业微信、钉钉、飞书和 Server酱，可接收网关预算、路由异常和自动备份提醒。提供全局出站代理、凭据加密、手动及定时加密备份、网页校验与恢复及选择性配置迁移。
 
 每把网关密钥可单独允许或禁止指定 IP、网段、国家或中国省份；请求记录支持按 IP 搜索和手动查询地区。GeoIP 城市数据库支持免账号下载、每周自动更新及手动更新。
 
@@ -59,7 +59,7 @@
 ```yaml
 services:
   ledgergate:
-    image: ghcr.io/sectsnow/ledgergate:0.1.23
+    image: ghcr.io/sectsnow/ledgergate:0.1.24
     restart: unless-stopped
     ports:
       - "8081:8080"

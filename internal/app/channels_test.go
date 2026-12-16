@@ -49,7 +49,7 @@ func TestMultiProtocolNativeForwarding(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/responses":
 			protocol = "responses"
-			if body["previous_response_id"] != "resp_prior" {
+			if body["input"] == "hi" && body["previous_response_id"] != "native" {
 				t.Error("native Responses state lost")
 			}
 		case "/v1/messages":
@@ -88,6 +88,9 @@ func TestMultiProtocolNativeForwarding(t *testing.T) {
 	defer upstream.Close()
 	channel := createMultiProtocolChannel(t, h, cookie, upstream.URL, []string{"openai", "responses", "anthropic"})
 	token := createGroup(t, h, cookie, []Channel{channel}, "priority")
+	if w := call(h, "POST", "/v1/responses", `{"model":"my-model","input":"start"}`, token); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
 	for _, protocol := range []string{"openai", "responses", "anthropic"} {
 		for _, stream := range []bool{false, true} {
 			body := object{"model": "my-model", "stream": stream, "messages": []any{object{"role": "user", "content": "hi"}}}
@@ -96,7 +99,7 @@ func TestMultiProtocolNativeForwarding(t *testing.T) {
 				body["reasoning_effort"] = "high"
 			case "responses":
 				delete(body, "messages")
-				body["input"], body["previous_response_id"] = "hi", "resp_prior"
+				body["input"], body["previous_response_id"] = "hi", "native"
 			case "anthropic":
 				body["max_tokens"], body["thinking"] = 4096, object{"type": "enabled", "budget_tokens": 1024}
 			}
@@ -106,7 +109,7 @@ func TestMultiProtocolNativeForwarding(t *testing.T) {
 			}
 		}
 	}
-	if requests.Load() != 6 {
+	if requests.Load() != 7 {
 		t.Fatalf("missing native requests %d", requests.Load())
 	}
 }

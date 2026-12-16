@@ -12,6 +12,7 @@ const deliveryNames: Record<string, string> = { pending: "等待发送", sent: "
 const notificationEvents = [
   ["low_balance", "余额偏低"], ["monitor_error", "采集失败"], ["recovered", "采集恢复"], ["rates_changed", "倍率变化"], ["announcement", "公告更新"], ["monitor_warning", "部分采集失败"], ["monitor_warning_recovered", "部分采集恢复"], ["channel_auto_disabled", "渠道自动停用"], ["subscription_expiring", "订阅到期"], ["subscription_daily", "日余量偏低"], ["subscription_weekly", "周余量偏低"], ["subscription_monthly", "月余量偏低"],
   ["gateway_budget_near", "密钥接近预算"], ["gateway_budget_reached", "密钥已达预算"], ["model_unavailable", "模型暂无可用路由"], ["model_recovered", "模型恢复"], ["channel_recovered", "渠道恢复"],
+  ["backup_failed", "自动备份失败"], ["backup_overdue", "自动备份逾期"],
 ];
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false });
 

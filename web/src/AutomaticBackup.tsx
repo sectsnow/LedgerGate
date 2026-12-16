@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { CalendarClock, Download } from "lucide-react";
+import { CalendarClock, Download, ShieldCheck } from "lucide-react";
 import { api } from "./api";
 import { backupPasswordError } from "./backupPasswordError";
 
@@ -64,6 +64,16 @@ export default function AutomaticBackup() {
     finally { setBusy(false); setRevision(value => value + 1); }
   }
 
+  async function verify(file: BackupStatus["files"][number]) {
+    setBusy(true); setMessage(""); setError("");
+    try {
+      const result = await api<{ verified: boolean }>(`${path}/${encodeURIComponent(file.name)}/verify`, "POST");
+      if (!result.verified) throw new Error("未收到校验结果");
+      setMessage(`${time(file.created_at)} 备份解密、完整性和当前版本打开检查通过`);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   return <details className="backup-help">
     <summary><span className="icon-label"><CalendarClock size={15} aria-hidden="true" />自动备份</span></summary>
     {readError && <p className="form-error" role="alert">{readError}</p>}
@@ -81,7 +91,15 @@ export default function AutomaticBackup() {
       </form>
       <p className="field-hint">最近成功 {status.task.last_success_at ? time(status.task.last_success_at) : "暂无"}{status.task.summary && ` · ${status.task.summary}`}</p>
       {status.task.error && <p className="form-error" role="alert">{status.task.error}</p>}
-      {status.files.length > 0 && <div className="table-scroll"><table><thead><tr><th>备份时间</th><th>文件大小</th><th>操作</th></tr></thead><tbody>{status.files.map(file => <tr key={file.name}><td>{time(file.created_at)}</td><td>{(file.bytes / 1024 ** 2).toFixed(2)} MiB</td><td><a className="text-button icon-label" href={`/api${path}/${encodeURIComponent(file.name)}`} download={file.name}><Download size={14} aria-hidden="true" />下载</a></td></tr>)}</tbody></table></div>}
+      {status.files.length > 0 && <ul className="automatic-backup-files">
+        {status.files.map(file => <li key={file.name}>
+          <div><time dateTime={file.created_at}>{time(file.created_at)}</time><small>{(file.bytes / 1024 ** 2).toFixed(2)} MiB</small></div>
+          <div className="inline-actions">
+            <button type="button" disabled={busy || !status.has_password} className="text-button icon-label" onClick={() => void verify(file)}><ShieldCheck size={14} aria-hidden="true" />校验</button>
+            <a className="text-button icon-label" href={`/api${path}/${encodeURIComponent(file.name)}`} download={file.name}><Download size={14} aria-hidden="true" />下载</a>
+          </div>
+        </li>)}
+      </ul>}
     </> : !readError && <p role="status">正在读取自动备份计划…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {message && <p className="field-hint" role="status">{message}</p>}

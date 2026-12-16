@@ -83,7 +83,7 @@ func TestResponseTimingsRecordedBeforeClientFlush(t *testing.T) {
 	timing := requestTimings{Started: started}
 	done := make(chan error, 1)
 	go func() {
-		_, err := (&App{}).pipeStream(c, &http.Response{Body: reader}, "responses", "responses", "test", true, &timing)
+		_, err := (&App{}).pipeStream(c, &http.Response{Body: reader}, "responses", "responses", "test", true, nil, &timing)
 		done <- err
 	}()
 	if _, err := io.WriteString(upstream, "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"summary\":[]}}\n\n"); err != nil {

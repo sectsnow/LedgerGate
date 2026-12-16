@@ -75,6 +75,7 @@ var notificationKinds = map[string]bool{
 	"channel_auto_disabled": true, "subscription_expiring": true, "subscription_daily": true,
 	"subscription_weekly": true, "subscription_monthly": true,
 	"gateway_budget_near": true, "gateway_budget_reached": true, "model_unavailable": true, "model_recovered": true, "channel_recovered": true,
+	"backup_failed": true, "backup_overdue": true,
 }
 
 func (a *App) runtimeOptions() RuntimeOptions {

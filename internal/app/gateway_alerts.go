@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -83,31 +84,100 @@ func checkBudgetAlerts(tx *gorm.DB, setting Setting, now time.Time) error {
 			{"daily", "每日", date, key.DailyBudgetMicros, used[0]},
 			{"monthly", "每月", date[:7], key.MonthlyBudgetMicros, used[1]},
 		} {
-			if limit.budget == nil || *limit.budget <= 0 || limit.amount < *limit.budget-*limit.budget/5 {
-				continue
-			}
-			level, kind, label := 80, "gateway_budget_near", "接近预算"
-			if limit.amount >= *limit.budget {
-				level, kind, label = 100, "gateway_budget_reached", "已达预算"
-			}
-			subject := fmt.Sprintf("key:%d:%s", key.ID, limit.name)
-			var state GatewayAlertState
-			if err := tx.Find(&state, "subject = ?", subject).Error; err != nil {
-				return err
-			}
-			period := fmt.Sprintf("%s:%d", limit.period, *limit.budget)
-			if state.Period == period && state.Level >= level {
-				continue
-			}
-			alert := Alert{Kind: kind, Title: key.Name + " · " + limit.label + label, Detail: fmt.Sprintf("已知费用估算 $%.6f / $%.6f（%s预算）", float64(limit.amount)/1e6, float64(*limit.budget)/1e6, limit.label)}
-			if err := queueAlert(tx, setting, &alert, false); err != nil {
-				return err
-			}
-			state = GatewayAlertState{Subject: subject, Period: period, Level: level, LastEmitted: now}
-			if err := tx.Save(&state).Error; err != nil {
+			if err := emitBudgetAlert(tx, setting, now, key, limit.name, limit.label, limit.period, limit.budget, limit.amount); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// 每个已触发的周期独立去重，晚到的旧账不能覆盖当前周期。兼容升级前仅以密钥和类型区分的记录。
+func emitBudgetAlert(tx *gorm.DB, setting Setting, now time.Time, key APIKey, kind, label, period string, budget *int64, amount int64) error {
+	if budget == nil || *budget <= 0 || amount < *budget-*budget/5 {
+		return nil
+	}
+	level, event, description := 80, "gateway_budget_near", "接近预算"
+	if amount >= *budget {
+		level, event, description = 100, "gateway_budget_reached", "已达预算"
+	}
+	legacy := fmt.Sprintf("key:%d:%s", key.ID, kind)
+	subject := legacy
+	if kind != "total" {
+		subject += ":" + period
+	}
+	statePeriod := fmt.Sprintf("%s:%d", period, *budget)
+	var state GatewayAlertState
+	if err := tx.Where("subject IN ? AND period = ? AND level >= ?", []string{subject, legacy}, statePeriod, level).Limit(1).Find(&state).Error; err != nil {
+		return err
+	}
+	if state.Subject != "" {
+		return nil
+	}
+	caption := label + "预算"
+	if kind != "total" {
+		caption += " · " + period
+	}
+	alert := Alert{Kind: event, Title: key.Name + " · " + label + description, Detail: fmt.Sprintf("已知费用估算 $%.6f / $%.6f（%s）", float64(amount)/1e6, float64(*budget)/1e6, caption)}
+	if err := queueAlert(tx, setting, &alert, false); err != nil {
+		return err
+	}
+	return tx.Save(&GatewayAlertState{Subject: subject, Period: statePeriod, Level: level, LastEmitted: now}).Error
+}
+
+func (a *App) checkPendingBudgetAlerts(ctx context.Context, now time.Time) error {
+	db := a.DB.WithContext(ctx)
+	var pending []KeyUsageDay
+	if err := db.Select("key_id", "date").Where("budget_check_pending = 1").Find(&pending).Error; err != nil {
+		return err
+	}
+	var failures []error
+	for _, row := range pending {
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := checkSettledBudgetAlerts(tx, row, now); err != nil {
+				return err
+			}
+			return tx.Model(&row).Update("budget_check_pending", false).Error
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// 请求跨日结算时，补查分钟巡检已经跳过的周期。
+func checkSettledBudgetAlerts(tx *gorm.DB, row KeyUsageDay, now time.Time) error {
+	var key APIKey
+	if err := tx.Where("id = ? AND enabled AND (expires_at IS NULL OR julianday(expires_at) > julianday(?))", row.KeyID, now).Limit(1).Find(&key).Error; err != nil || key.ID == 0 {
+		return err
+	}
+	date := row.Date
+	if len(date) != len("2006-01-02") {
+		return errors.New("待检查的预算日期无效")
+	}
+	month := date[:7]
+	closedMonth := month != usageDay(now).Format("2006-01")
+	if key.DailyBudgetMicros == nil && (!closedMonth || key.MonthlyBudgetMicros == nil) {
+		return nil
+	}
+	var setting Setting
+	if err := tx.First(&setting, 1).Error; err != nil {
+		return err
+	}
+	var sums struct{ Daily, Monthly int64 }
+	if err := tx.Model(&KeyUsageDay{}).Where("key_id = ? AND date BETWEEN ? AND ?", key.ID, month+"-01", month+"-31").
+		Select("COALESCE(SUM(CASE WHEN date = ? THEN cost_micros ELSE 0 END),0) AS daily, COALESCE(SUM(cost_micros),0) AS monthly", date).Scan(&sums).Error; err != nil {
+		return err
+	}
+	if err := emitBudgetAlert(tx, setting, now, key, "daily", "每日", date, key.DailyBudgetMicros, sums.Daily); err != nil {
+		return err
+	}
+	if closedMonth {
+		return emitBudgetAlert(tx, setting, now, key, "monthly", "每月", month, key.MonthlyBudgetMicros, sums.Monthly)
 	}
 	return nil
 }

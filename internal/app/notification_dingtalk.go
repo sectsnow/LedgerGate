@@ -134,6 +134,10 @@ func dingtalkMarkdown(alert Alert, keyword bool) (string, string) {
 	case "channel_auto_disabled":
 		event = "渠道已自动停用"
 		body = strings.ReplaceAll(body, "  \n", "\n\n") + "\n\n当前状态：**已停用**"
+	case "backup_failed":
+		event = "自动备份失败"
+	case "backup_overdue":
+		event = "自动备份逾期"
 	case "gateway_budget_near":
 		event = "密钥接近预算"
 	case "gateway_budget_reached":

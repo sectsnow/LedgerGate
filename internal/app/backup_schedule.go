@@ -140,19 +140,21 @@ func (a *App) saveBackupSchedule(c *gin.Context) {
 	c.JSON(200, object{"ok": true})
 }
 
-func automaticBackupDue(schedule BackupSchedule, task SyncTask, now time.Time) bool {
-	if !schedule.Enabled || schedule.PasswordCipher == "" {
-		return false
-	}
+func automaticBackupSlot(schedule BackupSchedule, now time.Time) time.Time {
 	clock, err := time.Parse("15:04", schedule.Clock)
 	if err != nil {
-		return false
+		return time.Time{}
 	}
 	slot := usageDay(now).Add(time.Duration(clock.Hour())*time.Hour + time.Duration(clock.Minute())*time.Minute)
 	if slot.After(now) {
 		slot = slot.AddDate(0, 0, -1)
 	}
-	return !slot.Before(schedule.EnabledAt) && (task.LastSuccessAt == nil || task.LastSuccessAt.Before(slot)) &&
+	return slot
+}
+
+func automaticBackupDue(schedule BackupSchedule, task SyncTask, now time.Time) bool {
+	slot := automaticBackupSlot(schedule, now)
+	return schedule.Enabled && schedule.PasswordCipher != "" && !slot.IsZero() && !slot.Before(schedule.EnabledAt) && (task.LastSuccessAt == nil || task.LastSuccessAt.Before(slot)) &&
 		(task.Error == "" || task.FinishedAt == nil || now.Sub(*task.FinishedAt) >= time.Hour)
 }
 
@@ -169,7 +171,9 @@ func (a *App) syncAutomaticBackup(ctx context.Context) {
 	if err := a.DB.First(&task, "name = ?", automaticBackupTask).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return
 	}
-	if automaticBackupDue(schedule, task, time.Now()) {
+	now := time.Now()
+	a.checkBackupOverdue(schedule, task, now)
+	if automaticBackupDue(schedule, task, now) {
 		if err := a.saveAutomaticBackup(ctx, schedule); err != nil {
 			slog.Error("自动备份失败", "error", err)
 		}
@@ -201,7 +205,12 @@ func (a *App) runAutomaticBackup(c *gin.Context) {
 func (a *App) saveAutomaticBackup(ctx context.Context, schedule BackupSchedule) (resultErr error) {
 	a.startSyncTask(automaticBackupTask)
 	summary := "备份失败"
-	defer func() { a.finishSyncTask(automaticBackupTask, resultErr, summary) }()
+	defer func() {
+		a.finishSyncTask(automaticBackupTask, resultErr, summary)
+		if resultErr != nil && ctx.Err() == nil {
+			a.alertBackup("backup_failed", automaticBackupSlot(schedule, time.Now()))
+		}
+	}()
 	password, err := a.unseal(schedule.PasswordCipher)
 	if err != nil {
 		return err
@@ -242,24 +251,33 @@ func (a *App) saveAutomaticBackup(ctx context.Context, schedule BackupSchedule) 
 	return nil
 }
 
-func (a *App) downloadAutomaticBackup(c *gin.Context) {
+func (a *App) openAutomaticBackup(c *gin.Context) (*os.File, time.Time) {
 	name := c.Param("name")
 	stamp, err := time.Parse(automaticBackupName, name)
 	if err != nil || stamp.Format(automaticBackupName) != name || strings.ContainsAny(name, "/\\") {
 		fail(c, 404, "自动备份不存在")
-		return
+		return nil, time.Time{}
 	}
 	path := filepath.Join(a.automaticBackupDir(), name)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		fail(c, 404, "自动备份不存在")
-		return
+		return nil, time.Time{}
 	}
 	file, err := os.Open(path)
 	if err != nil {
 		fail(c, 404, "无法打开自动备份")
+		return nil, time.Time{}
+	}
+	return file, stamp
+}
+
+func (a *App) downloadAutomaticBackup(c *gin.Context) {
+	file, stamp := a.openAutomaticBackup(c)
+	if file == nil {
 		return
 	}
+	name := c.Param("name")
 	defer file.Close()
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Disposition", `attachment; filename="`+name+`"`)

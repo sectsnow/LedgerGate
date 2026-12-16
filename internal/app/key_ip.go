@@ -125,17 +125,23 @@ func mapValues(values map[string]string) []string {
 }
 
 func (a *App) checkKeyIP(c *gin.Context, key APIKey) bool {
+	if code, reason := a.keyIPFailure(c.ClientIP(), key); code != 0 {
+		a.rejectGateway(c, key, code, reason)
+		return false
+	}
+	return true
+}
+
+func (a *App) keyIPFailure(clientIP string, key APIKey) (int, string) {
 	if key.IPMode == "" {
-		return true
+		return 0, ""
 	}
 	if key.IPMode != "allow" && key.IPMode != "deny" {
-		fail(c, 403, "密钥 IP 限制配置无效")
-		return false
+		return 403, "密钥 IP 限制配置无效"
 	}
-	ip, err := netip.ParseAddr(c.ClientIP())
+	ip, err := netip.ParseAddr(clientIP)
 	if err != nil {
-		fail(c, 403, "无法识别客户端 IP")
-		return false
+		return 403, "无法识别客户端 IP"
 	}
 	ip = ip.Unmap()
 	matched := false
@@ -152,8 +158,7 @@ func (a *App) checkKeyIP(c *gin.Context, key APIKey) bool {
 	if !matched && len(key.IPRegions) > 0 {
 		db, err := maxminddb.Open(filepath.Join(a.dataDir, geoIPDatabaseFile))
 		if err != nil {
-			fail(c, 503, "IP 归属地数据库不可用")
-			return false
+			return 503, "IP 归属地数据库不可用"
 		}
 		var location struct {
 			Country struct {
@@ -166,8 +171,7 @@ func (a *App) checkKeyIP(c *gin.Context, key APIKey) bool {
 		err = db.Lookup(net.IP(ip.AsSlice()), &location)
 		db.Close()
 		if err != nil || location.Country.Code == "" {
-			fail(c, 403, "无法识别 IP 归属地")
-			return false
+			return 403, "无法识别 IP 归属地"
 		}
 		matched = slices.Contains(key.IPRegions, location.Country.Code)
 		if !matched && location.Country.Code == "CN" {
@@ -183,14 +187,12 @@ func (a *App) checkKeyIP(c *gin.Context, key APIKey) bool {
 				}
 			}
 			if !matched && !hasProvince && slices.ContainsFunc(key.IPRegions, func(region string) bool { return strings.HasPrefix(region, "CN-") }) {
-				fail(c, 403, "无法识别 IP 所在省份")
-				return false
+				return 403, "无法识别 IP 所在省份"
 			}
 		}
 	}
 	if (key.IPMode == "allow") != matched {
-		fail(c, 403, "客户端 IP 不符合密钥访问限制")
-		return false
+		return 403, "客户端 IP 不符合密钥访问限制"
 	}
-	return true
+	return 0, ""
 }

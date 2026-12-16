@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"slices"
@@ -275,6 +276,17 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	log.Stream, _ = body["stream"].(bool)
 	log.ReasoningEffort = reasoningEffort(body)
 	trace.setRequest(log, body)
+	var stateInput responsesRouteInput
+	var stateOwner *responsesRouteOwner
+	statefulResponses := protocol == "responses" && (body["previous_response_id"] != nil || body["conversation"] != nil)
+	if statefulResponses {
+		stateInput = responseRouteInput(body)
+		if (body["previous_response_id"] != nil && stateInput.PreviousID == "") || (body["conversation"] != nil && stateInput.ConversationID == "") {
+			log.Status, log.Error = 400, "Responses previous_response_id 或 conversation 无效"
+			fail(c, log.Status, log.Error)
+			return
+		}
+	}
 	var group Group
 	db := a.DB.WithContext(requestCtx)
 	if err := db.Preload("Routes").Where("name = ?", log.Model).First(&group).Error; err != nil {
@@ -284,6 +296,21 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		fail(c, log.Status, log.Error)
 		return
+	}
+	if statefulResponses {
+		stateOwner, err = lookupResponsesRoute(db, log.KeyID, group.Name, stateInput, time.Now())
+		if err != nil {
+			log.Status, log.Error = 409, err.Error()
+			if !errors.Is(err, errResponsesRouteUnknown) && !errors.Is(err, errResponsesRouteChanged) {
+				log.Status, log.Error = 503, "读取 Responses 会话归属失败"
+			}
+			fail(c, log.Status, log.Error)
+			return
+		}
+	}
+	pickMember, recordSuccess := a.pickGroup, a.recordMemberSuccess
+	if stateOwner != nil {
+		pickMember, recordSuccess = a.pickPinnedGroup, a.recordPinnedMemberSuccess
 	}
 	var candidates []candidate
 	prepared := map[string]preparedProtocol{}
@@ -372,14 +399,16 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			log.Status, log.Error = 503, "读取可用渠道失败"
 			break
 		}
-		if protocol == "responses" && (body["previous_response_id"] != nil || body["conversation"] != nil) {
-			// shortcut: 有状态续接限定单一渠道，多渠道续接需持久化响应归属。
-			channels := map[uint]bool{}
-			for _, candidate := range candidates {
-				channels[candidate.Channel.ID] = true
+		if stateOwner != nil {
+			filtered := candidates[:0]
+			for _, current := range candidates {
+				if current.Channel.ID == stateOwner.ChannelID && current.Route.Model == stateOwner.UpstreamModel && slices.Contains(current.Channel.supportedProtocols(), stateOwner.UpstreamProto) && responsesChannelFingerprint(current.Channel) == stateOwner.ChannelFingerprint {
+					filtered = append(filtered, current)
+				}
 			}
-			if len(channels) > 1 {
-				log.Status, log.Error = 400, "有状态 Responses 续接需要配置单一渠道的模型路由"
+			candidates = filtered
+			if len(candidates) == 0 {
+				log.Status, log.Error = 409, "Responses 会话原渠道或模型当前不可用，请新建会话"
 				fail(c, log.Status, log.Error)
 				return
 			}
@@ -408,7 +437,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 				releasePick()
 				releasePick = nil
 			}
-			item, ok, probe = a.pickGroup(group, candidates, excludedRoutes, excludedChannels)
+			item, ok, probe = pickMember(group, candidates, excludedRoutes, excludedChannels)
 		}
 		if !ok {
 			until, waitable := a.groupRetryAt(group, candidates, blockedChannels)
@@ -435,7 +464,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		pickedGroup := group
 		releasePick = func() {
-			if pickedGroup.Strategy != "priority" || probe {
+			if probe || stateOwner == nil && pickedGroup.Strategy != "priority" {
 				a.releaseProbe(item.Channel.ID)
 				a.releaseRouteProbe(item.Route.ID)
 				a.releaseGroupProbe(pickedGroup, item)
@@ -459,6 +488,12 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			}
 			continue
 		}
+		if stateOwner != nil && upstreamProtocol != stateOwner.UpstreamProto {
+			log.Status, log.Error = 409, "Responses 会话原上游协议当前不可用，请新建会话"
+			fail(c, log.Status, log.Error)
+			return
+		}
+
 		// 每次尝试使用独立副本，保留客户端模型名供后续路由使用。
 		outbound := object{}
 		for key, value := range converted {
@@ -522,7 +557,11 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		}
 		log.ChannelID, log.Attempts = item.Channel.ID, log.Attempts+1
 		memberAttempts[item.Route.ID]++
-		log.RoutingReason = a.groupSelectionReason(group, item, probe, memberAttempts[item.Route.ID], previousRoute, log.Error)
+		if stateOwner != nil && !probe && memberAttempts[item.Route.ID] == 1 {
+			log.RoutingReason = "使用 Responses 会话原渠道"
+		} else {
+			log.RoutingReason = a.groupSelectionReason(group, item, probe, memberAttempts[item.Route.ID], previousRoute, log.Error)
+		}
 		if skippedIncompatible > 0 {
 			log.RoutingReason = fmt.Sprintf("跳过 %d 个不兼容成员；%s", skippedIncompatible, log.RoutingReason)
 		}
@@ -608,7 +647,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		recovered := false
 		if group.Strategy == "priority" {
 			c.Set("upstream_committed", func() {
-				recovered = a.recordMemberSuccess(pickedGroup, item, probe)
+				recovered = recordSuccess(pickedGroup, item, probe)
 				if !recovered && releasePick != nil {
 					releasePick()
 				}
@@ -618,14 +657,26 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			c.Set("upstream_committed", nil)
 		}
 		var result completion
+		var beforeComplete func(completion) error
+		if protocol == "responses" && upstreamProtocol == "responses" {
+			beforeComplete = func(result completion) error {
+				if err := saveResponsesRoute(db, log.KeyID, log.Model, stateInput, result, item, upstreamProtocol, time.Now()); err != nil {
+					slog.Error("保存 Responses 会话归属失败", "request_id", log.RequestID, "error", err)
+					return responseProcessingError("保存 Responses 会话归属失败")
+				}
+				return nil
+			}
+		}
 		if log.Stream {
-			result, err = a.pipeStream(c, resp, upstreamProtocol, protocol, log.Model, obj(body["stream_options"])["include_usage"] == true, &timings)
+			result, err = a.pipeStream(c, resp, upstreamProtocol, protocol, log.Model, obj(body["stream_options"])["include_usage"] == true, beforeComplete, &timings)
 		} else {
-			result, err = a.pipeResponse(c, resp, upstreamProtocol, protocol, log.Model)
+			result, err = a.pipeResponse(c, resp, upstreamProtocol, protocol, log.Model, beforeComplete)
 		}
 		var diagnostic upstreamDiagnostic
 		_ = errors.As(err, &diagnostic)
-		if err != nil && context.Cause(ctx) != nil {
+		var processingErr responseProcessingError
+		localError := errors.As(err, &processingErr)
+		if err != nil && !localError && context.Cause(ctx) != nil {
 			err = context.Cause(ctx)
 		}
 		log.FinishReason, log.IncompleteReason = boundedDiagnostic(result.Finish), boundedDiagnostic(result.IncompleteReason)
@@ -644,7 +695,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			log.Status, log.Error = 200, ""
 			trace.endAttempt(log.Status, log.Error)
 			if !log.Stream || group.Strategy != "priority" {
-				recovered = a.recordMemberSuccess(group, item, probe)
+				recovered = recordSuccess(group, item, probe)
 				if recovered {
 					releasePick = nil
 				}
@@ -657,8 +708,6 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			log.Status, log.Error = 499, "客户端已断开"
 			return
 		}
-		var processingErr responseProcessingError
-		localError := errors.As(err, &processingErr)
 		if localError {
 			log.Status = 500
 		}
@@ -699,7 +748,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	fail(c, log.Status, log.Error)
 }
 
-func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model string) (completion, error) {
+func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model string, beforeComplete func(completion) error) (completion, error) {
 	result := completion{}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
 	if err != nil {
@@ -714,6 +763,10 @@ func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model 
 	}
 	body := obj(value)
 	result.applyUsage(body, from)
+	if from == "responses" {
+		result.ID = str(body["id"])
+		result.ConversationID = responseConversationID(body["conversation"])
+	}
 	if body["error"] != nil {
 		return result, upstreamError(body, "上游返回错误响应")
 	}
@@ -724,6 +777,11 @@ func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model 
 		result.captureEnd(body, from)
 		if to != "gemini" {
 			body["model"] = model
+		}
+		if beforeComplete != nil {
+			if err := beforeComplete(result); err != nil {
+				return result, err
+			}
 		}
 		copyNativeResponseHeaders(c.Writer.Header(), resp.Header)
 		c.Status(200)
@@ -741,14 +799,18 @@ func (a *App) pipeResponse(c *gin.Context, resp *http.Response, from, to, model 
 	return result, (render.JSON{Data: converted}).Render(c.Writer)
 }
 
-func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model string, includeUsage bool, metrics ...*requestTimings) (completion, error) {
+func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model string, includeUsage bool, beforeComplete func(completion) error, metrics ...*requestTimings) (completion, error) {
 	result := completion{}
 	traceValue, _ := c.Get("request_trace")
 	trace, _ := traceValue.(*requestTrace)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
 	writer := streamWriter{writer: c.Writer, protocol: to, model: model, includeUsage: includeUsage}
-	var pending []sseEvent
+	type pendingFrame struct {
+		name string
+		body object
+	}
+	var pending []pendingFrame
 	pendingBytes := 0
 	committed := false
 	for {
@@ -767,12 +829,12 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			}
 			return result, errors.New("上游流读取失败")
 		}
-		deltas, done, err := inspectEvent(event, from, &result, from != to)
+		inspection, err := inspectSSEEvent(event, from, &result, from != to)
 		if err != nil {
 			return result, err
 		}
 		for _, timing := range metrics {
-			if timing != nil && timing.observe(event, from, received) && trace != nil {
+			if timing != nil && timing.observeInspection(event, from, received, inspection) && trace != nil {
 				trace.recordTimings(*timing)
 			}
 		}
@@ -785,11 +847,11 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			trace.mu.Unlock()
 			trace.usage(result)
 		}
-		output := streamEventHasOutput(event, from)
+		output := inspection.HasOutput
 		if from == to {
-			output = streamEventStartsOutput(event, from)
+			output = inspection.StartsOutput
 		}
-		if output || done {
+		if output || inspection.Done {
 			if value, exists := c.Get("upstream_guard"); exists {
 				value.(*upstreamGuard).output()
 			}
@@ -800,10 +862,15 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			}
 			pendingBytes += len(event.Data) + len(event.Event)
 			if pendingBytes <= 1<<20 && len(pending) < 1024 {
-				pending = append(pending, event)
+				pending = append(pending, pendingFrame{name: event.Event, body: obj(inspection.Value)})
 				continue
 			}
 			// 同协议缓冲达到上限后按序透传，继续保留首输出和空闲超时保护。
+		}
+		if inspection.Done && beforeComplete != nil {
+			if err := beforeComplete(result); err != nil {
+				return result, err
+			}
 		}
 		if !committed && from == to {
 			copyNativeResponseHeaders(c.Writer.Header(), resp.Header)
@@ -814,21 +881,19 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 		c.Header("X-Accel-Buffering", "no")
 		if from == to {
 			for _, previous := range pending {
-				value, _ := decodeJSON([]byte(previous.Data))
-				mapped := obj(value)
+				mapped := previous.body
 				for _, target := range []object{mapped, obj(mapped["message"]), obj(mapped["response"])} {
 					if _, ok := target["model"]; ok {
 						target["model"] = model
 					}
 				}
-				if err := writeFrame(c.Writer, previous.Event, jsonString(mapped)); err != nil {
+				if err := writeFrame(c.Writer, previous.name, jsonString(mapped)); err != nil {
 					return result, err
 				}
 			}
 			pending = nil
 			if event.Data != "[DONE]" {
-				value, _ := decodeJSON([]byte(event.Data))
-				mapped := obj(value)
+				mapped := obj(inspection.Value)
 				if to == "openai" && !includeUsage && len(array(mapped["choices"])) == 0 && mapped["usage"] != nil {
 					continue
 				}
@@ -850,7 +915,7 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			if err := writer.start(result); err != nil {
 				return result, err
 			}
-			for _, delta := range deltas {
+			for _, delta := range inspection.Deltas {
 				if err := writer.delta(delta); err != nil {
 					return result, err
 				}
@@ -860,7 +925,7 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			callback.(func())()
 			c.Set("upstream_committed", nil)
 		}
-		if done {
+		if inspection.Done {
 			if from != to {
 				if err := writer.finish(&result); err != nil {
 					return result, err

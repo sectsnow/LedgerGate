@@ -21,12 +21,17 @@ const restoreMarker = ".restore-pending"
 var restoreFiles = []string{"ledgergate.db", "master.key", "admin-password"}
 
 func (a *App) restoreBackup(c *gin.Context) {
+	a.processBackupUpload(c, false)
+}
+
+func (a *App) verifyBackup(c *gin.Context) {
+	a.processBackupUpload(c, true)
+}
+
+func (a *App) processBackupUpload(c *gin.Context, verifyOnly bool) {
 	a.runtimeMu.RLock()
 	authorized := a.requireAdmin(c)
-	config := Config{}
-	if authorized && a.envPassword {
-		config.AdminPassword = a.adminPassword
-	}
+	config := a.backupOpenConfig()
 	a.runtimeMu.RUnlock()
 	if !authorized {
 		return
@@ -106,7 +111,12 @@ func (a *App) restoreBackup(c *gin.Context) {
 		}
 		fields[name] = string(data)
 	}
-	if fields["confirm"] != "恢复" || !seen["file"] {
+	if verifyOnly {
+		if !seen["file"] || seen["confirm"] {
+			fail(c, 400, "仅校验需要备份文件和密码")
+			return
+		}
+	} else if fields["confirm"] != "恢复" || !seen["file"] {
 		fail(c, 400, "请选择 .lgb 文件并确认用备份替换当前数据")
 		return
 	}
@@ -122,9 +132,13 @@ func (a *App) restoreBackup(c *gin.Context) {
 	archive.Close()
 	os.Remove(archive.Name())
 	config.DataDir = incoming
-	staged, err := Open(config)
+	staged, err := openBackupCopy(config)
 	if err != nil {
-		fail(c, 400, "备份数据库无法打开或与当前版本不兼容，当前数据未修改")
+		fail(c, 400, err.Error()+"，当前数据未修改")
+		return
+	}
+	if verifyOnly {
+		finishBackupVerification(c, staged)
 		return
 	}
 	err = staged.DB.Where("1=1").Delete(&Session{}).Error
@@ -200,7 +214,7 @@ func (a *App) replaceData(incoming, previous string) (resultErr error) {
 			resultErr = fmt.Errorf("恢复失败，原文件已回滚但重新打开失败：%w", err)
 			return
 		}
-		a.useRestoredData(original)
+		a.useRestoredData(original, true)
 		resultErr = fmt.Errorf("恢复失败，已回滚到恢复前的数据：%w", resultErr)
 	}()
 	if err := a.close(); err != nil {
@@ -227,11 +241,11 @@ func (a *App) replaceData(incoming, previous string) (resultErr error) {
 		restored.Close()
 		return err
 	}
-	a.useRestoredData(restored)
+	a.useRestoredData(restored, false)
 	return nil
 }
 
-func (a *App) useRestoredData(restored *App) {
+func (a *App) useRestoredData(restored *App, preserveAccounting bool) {
 	a.DB, a.client, a.aead = restored.DB, restored.client, restored.aead
 	a.passwordHash, a.adminPassword = restored.passwordHash, restored.adminPassword
 	a.proxyClient, a.proxyIdentity = nil, ""
@@ -239,8 +253,14 @@ func (a *App) useRestoredData(restored *App) {
 	a.groupRouting = nil
 	a.monitoring, a.loginAttempts = restored.monitoring, restored.loginAttempts
 	a.activeRequests, a.accountIcons = nil, nil
+	a.rejections = nil
 	a.finishedRequests, a.finishedRequestBytes = nil, 0
-	a.accounting = accountingStatus{}
+	if !preserveAccounting {
+		a.accounting = accountingStatus{}
+		a.accountingMu.Lock()
+		a.accountingRAM = nil
+		a.accountingMu.Unlock()
+	}
 	a.lastGroupSuccess = nil
 	a.nextRequestID = restored.nextRequestID
 	a.keyTrafficMu.Lock()

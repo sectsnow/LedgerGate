@@ -34,7 +34,7 @@ export default function ClientSetup({ keys, groups, channels }: { keys: Key[]; g
       <Field label="统一模型"><select value={selected} disabled={!models.length} onChange={event => setModel(event.target.value)}>{!models.length && <option value="">暂无可用模型</option>}{models.map(group => <option key={group.id}>{group.name}</option>)}</select></Field>
     </div>
     {!base && <p className="form-error" role="alert">请输入完整的 HTTP 或 HTTPS 网关地址。</p>}
-    {client === "Codex" && <p className="field-hint">将配置合并到 Codex 的 config.toml。工具调用和会话续接取决于所选模型及其上游协议。</p>}
+    {client === "Codex" && <p className="field-hint">将配置合并到 Codex 的 config.toml。跨渠道续接需要原生 Responses。续接时请保持同一把网关密钥和统一模型，原渠道不可用时需等待恢复或新建会话。</p>}
     {client === "Claude Code" && <p className="field-hint">在启动 Claude Code 的终端使用以下配置。优先选用支持 Anthropic Messages 的上游。</p>}
     {snippet && <textarea className="code-block" aria-label={`${client} 接入示例`} readOnly value={snippet} rows={client === "Codex" ? 8 : 4} />}
     <div className="inline-actions">

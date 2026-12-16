@@ -8,6 +8,7 @@ import RequestQuality from "./RequestQuality";
 import { ANALYSIS_PERIOD_KEY, analysisSelection, readAnalysisPeriod, type AnalysisPeriod } from "./analysisPeriod";
 import { workspaceScrollElement } from "./workspaceScroll";
 import { costCoverageText } from "./qualityMetrics";
+import CostAnomalyAnalysis from "./CostAnomalyAnalysis";
 
 export default function Analytics({data,tab,navigate}:{data:Data;tab:string;navigate:(page:string)=>void}) {
   const [period,setPeriod]=useState<AnalysisPeriod>(()=>{try{return readAnalysisPeriod(localStorage.getItem(ANALYSIS_PERIOD_KEY));}catch{return 1;}});
@@ -38,6 +39,7 @@ export default function Analytics({data,tab,navigate}:{data:Data;tab:string;navi
     {typeof period!=="object" && period!==1 && period!=="today" && data.settings.request_summary_retention_days<period && <p className="field-hint">汇总保留 {data.settings.request_summary_retention_days} 天，所选时段可能不完整。</p>}
     {(tab==="summary" || tab==="usage") && <section className="panel traffic analytics-trend"><div className="panel-heading"><div><h2>请求与用量趋势</h2><p>{selected.label} · {period===1 || period==="today" ? "按小时汇总" : "按自然日汇总"}</p></div></div><RequestTrend points={selected.points}/></section>}
     {tab==="usage" && <RequestActivity days={data.overview.activity} retentionDays={data.settings.request_summary_retention_days}/>}
+    {tab==="summary" && <CostAnomalyAnalysis revision={data.overview} />}
     {tab==="cost" && <><div className="section-heading"><div><h2>上游资产与实际消费</h2><p className="field-hint">余额为当前采集快照，今日消费以采集结果为准；下方上游历史按各自自然日展示，与网关估算分开核对。</p></div></div><AccountFinance data={data}/></>}
     {tab!=="usage" && <RequestQuality view={view} range={selected.range} refreshed={data.overview} onLoaded={restoreScroll} onDetail={selection=>{
       try{sessionStorage.setItem(`ledgergate-analysis-scroll-${tab}`,String(workspaceScrollElement()?.scrollTop ?? 0));}catch{/* 禁用存储时仍可打开详情。 */}

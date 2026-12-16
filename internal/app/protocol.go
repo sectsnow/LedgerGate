@@ -686,6 +686,7 @@ type completion struct {
 	geminiCandidates map[int64]geminiCandidateState
 	geminiBlocked    bool
 	ID               string
+	ConversationID   string
 	Text             string
 	Tools            []toolCall
 	Input            int64
@@ -737,6 +738,9 @@ func usageOf(value object, protocol string) (int64, int64) {
 
 func parseCompletion(body object, protocol string) (completion, error) {
 	result := completion{ID: str(body["id"])}
+	if protocol == "responses" {
+		result.ConversationID = responseConversationID(body["conversation"])
+	}
 	result.applyUsage(body, protocol)
 	if err := validateCompletion(body, protocol); err != nil {
 		return result, err

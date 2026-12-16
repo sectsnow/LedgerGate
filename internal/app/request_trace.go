@@ -26,6 +26,7 @@ func boundedDiagnostic(value string) string {
 type requestAttempt struct {
 	groupID           uint
 	accountID         uint
+	AccountName       string `json:"account_name,omitempty"`
 	currency          string
 	ChannelID         uint      `json:"channel_id"`
 	ChannelName       string    `json:"channel_name"`
@@ -114,7 +115,7 @@ func (a *App) traceAttempt(t *requestTrace, log RequestLog, groupID uint, accoun
 	firstByte := t.log.FirstByteMS
 	t.log = log
 	t.log.State, t.log.Status, t.log.Error, t.log.FirstByteMS = "running", 0, "", firstByte
-	t.attempts = append(t.attempts, requestAttempt{groupID: groupID, accountID: accountID, currency: strings.ToUpper(strings.TrimSpace(currency)), ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: started, Reason: log.RoutingReason})
+	t.attempts = append(t.attempts, requestAttempt{groupID: groupID, accountID: accountID, AccountName: log.AccountName, currency: strings.ToUpper(strings.TrimSpace(currency)), ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: started, Reason: log.RoutingReason})
 	t.mu.Unlock()
 }
 
@@ -234,6 +235,9 @@ func (t *requestTrace) payload() requestPayload {
 
 func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 	now := time.Now()
+	if log.RequestID == "" {
+		log.RequestID = "req_" + randomToken()[:20]
+	}
 	log.DurationMS, log.FinishedAt = now.Sub(log.CreatedAt).Milliseconds(), &now
 	log.State = "completed"
 	if log.Status >= 400 {
@@ -251,19 +255,11 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 	t.log = *log
 	t.mu.Unlock()
 	options := a.runtimeOptions()
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := recordRequestUsage(tx, log); err != nil {
-			return err
-		}
-		if err := debitKey(tx, log); err != nil {
-			return err
-		}
-		if err := recordKeyUsage(tx, log); err != nil {
-			return err
-		}
-		return recordAttemptUsage(tx, payload.Attempts)
-	})
+	err := a.commitCoreAccounting(context.Background(), log, payload.Attempts)
 	if err != nil {
+		if queueErr := a.enqueueAccountingRetry(*log, payload.Attempts); queueErr != nil {
+			slog.Error("请求统计补记任务保存失败", "request_id", log.RequestID, "error", queueErr)
+		}
 		slog.Error("请求统计保存失败", "request_id", log.RequestID, "error", err)
 		a.recordAccountingFailure(log.RequestID, "用量和预算保存失败", true)
 	} else if analysisErr := a.DB.Transaction(func(tx *gorm.DB) error {
@@ -275,7 +271,7 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 		slog.Error("请求分析保存失败，用量与预算已保存", "request_id", log.RequestID, "error", analysisErr)
 		a.recordAccountingFailure(log.RequestID, "请求分析保存失败", false)
 	}
-	if summaryErr := a.DB.Transaction(func(tx *gorm.DB) error { return saveRequestSummary(tx, *log, payload, options) }); summaryErr != nil {
+	if summaryErr := a.DB.Transaction(func(tx *gorm.DB) error { return saveRequestSummary(tx, *log, &finalAttempt, payload, options) }); summaryErr != nil {
 		slog.Error("请求摘要保存失败", "request_id", log.RequestID, "error", summaryErr)
 		a.recordAccountingFailure(log.RequestID, "请求摘要保存失败", false)
 	}
@@ -288,6 +284,7 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 
 type accountingFailure struct {
 	Count     int64     `json:"count"`
+	Pending   int64     `json:"pending"`
 	At        time.Time `json:"at"`
 	RequestID string    `json:"request_id"`
 	Message   string    `json:"message"`
@@ -308,6 +305,10 @@ func (a *App) recordAccountingFailure(requestID, message string, usage bool) {
 	failure := accountingFailure{Count: 1, At: time.Now(), RequestID: requestID, Message: message}
 	if *last != nil {
 		failure.Count += (*last).Count
+	}
+	failure.Pending = 1
+	if *last != nil {
+		failure.Pending += (*last).Pending
 	}
 	*last = &failure
 }

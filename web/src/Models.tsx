@@ -7,6 +7,7 @@ import { channelModelNames } from "./ChannelModelEditor";
 import ModelPrice from "./ModelPrice";
 import { sortRecentModelGroups, type RecentModelUsage } from "./recentModels";
 import RoutingAdvice from "./RoutingAdvice";
+import RoutingPreview from "./RoutingPreview";
 import { GroupRoutingSummary, RouteRoutingStatus, RoutingStrategyIcon, useGroupRouting } from "./RoutingStatus";
 import useRouteOrder from "./useRouteOrder";
 import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
@@ -185,6 +186,7 @@ export function Models({
             </div>
             <div className="inline-actions">
               {group.strategy === "priority" && group.routes.length > 1 && <RoutingAdvice group={group} channels={data.channels} runtime={routing.states[group.id]} disabled={actionsBusy} dialog={Dialog} refresh={refresh} />}
+              <RoutingPreview group={group} disabled={actionsBusy} />
               <button className="secondary" disabled={actionsBusy} onClick={() => edit(group)}>
                 <Pencil size={14} />
                 编辑

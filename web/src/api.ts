@@ -452,7 +452,7 @@ export type Overview = {
   activity: RequestDay[];
   series?: ({ hour: number; requests: number } & Partial<Pick<RequestDay, "errors" | "input_tokens" | "output_tokens" | "cost_micros" | "cost_unknown_requests" | "cost_partial_requests">>)[];
 };
-type AccountingFailure = { count: number; at: string; request_id: string; message: string };
+type AccountingFailure = { count: number; pending?: number; at: string; request_id: string; message: string };
 export type RequestDay = {
   date: string;
   requests: number;
