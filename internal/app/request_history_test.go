@@ -175,6 +175,178 @@ func TestRequestHistoryPaginationFiltersAndEviction(t *testing.T) {
 	}
 }
 
+func TestRequestHistoryDateRangeFiltersRecentAndSummaryRecords(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	now := time.Now()
+	today := usageDay(now).Format("2006-01-02")
+
+	a.mu.Lock()
+	a.cacheFinishedRequest(RequestLog{ID: 1, RequestID: "older-request", CreatedAt: now.AddDate(0, 0, -2), Status: 200}, requestPayload{})
+	a.cacheFinishedRequest(RequestLog{ID: 2, RequestID: "today-request", CreatedAt: now, Status: 200}, requestPayload{})
+	a.mu.Unlock()
+
+	var page struct {
+		Items []RequestLog `json:"items"`
+		Total int          `json:"total"`
+	}
+	query := "start=" + today + "&end=" + today + "&page=1&page_size=20"
+	response := call(h, "GET", "/api/requests?"+query, "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != "today-request" {
+		t.Fatal("recent request date filter incorrect", response.Body.String())
+	}
+
+	rows := []RequestSummary{
+		{ID: 10, CreatedAt: now.AddDate(0, 0, -2), Data: jsonString(object{"request": RequestLog{ID: 10, RequestID: "older-summary"}})},
+		{ID: 11, CreatedAt: now, Data: jsonString(object{"request": RequestLog{ID: 11, RequestID: "today-summary"}})},
+		{ID: 12, RequestID: "req_12345678901234567890", CreatedAt: now.AddDate(0, 0, -2), Data: jsonString(object{"request": RequestLog{ID: 12, RequestID: "req_12345678901234567890"}})},
+	}
+	if err := a.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	response = call(h, "GET", "/api/request-summaries?"+query, "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != "today-summary" {
+		t.Fatal("historical summary date filter incorrect", response.Body.String())
+	}
+	response = call(h, "GET", "/api/request-summaries?q=req_12345678901234567890&range=24h&page=1", "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != "req_12345678901234567890" {
+		t.Fatal("full request ID search was restricted by the date range", response.Body.String())
+	}
+}
+
+func TestRequestHistoryDimensionFiltersRecentAndSummaryRecords(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+
+	matching := RequestLog{RequestID: "req-filter-match", KeyName: "production", Model: "gpt-main", UpstreamModel: "gpt-upstream", ChannelName: "primary-channel", AccountName: "main-account", Protocol: "openai", Stream: true, State: "completed", Status: 200, CreatedAt: time.Now()}
+	other := RequestLog{RequestID: "req-filter-other", KeyName: "testing", Model: "gpt-main", ChannelName: "primary-channel", Protocol: "openai", Stream: false, State: "completed", Status: 200, CreatedAt: time.Now()}
+	a.mu.Lock()
+	a.cacheFinishedRequest(matching, requestPayload{})
+	a.cacheFinishedRequest(other, requestPayload{})
+	a.mu.Unlock()
+
+	var page struct {
+		Items []RequestLog `json:"items"`
+		Total int          `json:"total"`
+	}
+	query := "key=prod&model=gpt-upstream&channel=main-account&protocol=openai&request_type=stream&page=1&page_size=20"
+	response := call(h, "GET", "/api/requests?"+query, "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != matching.RequestID {
+		t.Fatal("recent request dimension filters incorrect", response.Body.String())
+	}
+
+	for index, log := range []RequestLog{matching, other} {
+		row := RequestSummary{ID: uint(100 + index), RequestID: log.RequestID, Model: log.Model, ChannelName: log.ChannelName, KeyName: log.KeyName, State: log.State, CreatedAt: log.CreatedAt, Data: jsonString(object{"request": log})}
+		if err := a.DB.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	query = "key=prod&model=gpt-upstream&channel=main-account&protocol=openai&request_type=stream&page=1"
+	response = call(h, "GET", "/api/request-summaries?"+query, "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != matching.RequestID {
+		t.Fatal("historical summary upstream model and account filters incorrect", response.Body.String())
+	}
+	for _, path := range []string{"/api/requests?request_type=invalid", "/api/request-summaries?request_type=invalid"} {
+		if response := call(h, "GET", path, "", cookie); response.Code != 400 {
+			t.Fatal("invalid request type accepted", path, response.Code)
+		}
+	}
+}
+
+func TestRequestHistoryRolling24HourRangeFiltersRecentAndSummaryRecords(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	now := time.Now()
+	logs := []RequestLog{
+		{ID: 1, RequestID: "older-than-24h", State: "completed", Status: 200, CreatedAt: now.Add(-30 * time.Hour)},
+		{ID: 2, RequestID: "within-24h", State: "completed", Status: 200, CreatedAt: now.Add(-23 * time.Hour)},
+	}
+	a.mu.Lock()
+	for _, log := range logs {
+		a.cacheFinishedRequest(log, requestPayload{})
+	}
+	a.mu.Unlock()
+
+	var page struct {
+		Items []RequestLog `json:"items"`
+		Total int          `json:"total"`
+	}
+	response := call(h, "GET", "/api/requests?range=24h&page=1&page_size=20", "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != "within-24h" {
+		t.Fatal("rolling range did not filter recent requests", response.Body.String())
+	}
+
+	rows := []RequestSummary{
+		{ID: 10, RequestID: logs[0].RequestID, CreatedAt: logs[0].CreatedAt, Data: jsonString(object{"request": logs[0]})},
+		{ID: 11, RequestID: logs[1].RequestID, CreatedAt: logs[1].CreatedAt, Data: jsonString(object{"request": logs[1]})},
+	}
+	if err := a.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	response = call(h, "GET", "/api/request-summaries?range=24h&page=1", "", cookie)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].RequestID != "within-24h" {
+		t.Fatal("rolling range did not filter historical summaries", response.Body.String())
+	}
+}
+
+func TestRequestSummaryFilteredPaginationAndUnicodeKey(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	now := time.Now()
+	rows := make([]RequestSummary, 0, 110)
+	for id := uint(1); id <= 110; id++ {
+		model := "other"
+		if id%2 == 0 {
+			model = "upstream-match"
+		}
+		log := RequestLog{ID: id, KeyName: "Équipe", UpstreamModel: model, CreatedAt: now}
+		rows = append(rows, RequestSummary{ID: id, KeyName: log.KeyName, CreatedAt: now, Data: jsonString(object{"request": log})})
+	}
+	if err := a.DB.CreateInBatches(rows, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []struct {
+		page, count int
+		first, last uint
+	}{{1, 50, 110, 12}, {2, 5, 10, 2}, {3, 0, 0, 0}} {
+		response := call(h, "GET", fmt.Sprintf("/api/request-summaries?key=%%C3%%A9quipe&model=upstream-match&page=%d", expected.page), "", cookie)
+		var result struct {
+			Items []RequestLog `json:"items"`
+			Total int          `json:"total"`
+		}
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Total != 55 || len(result.Items) != expected.count {
+			t.Fatalf("filtered page %d incorrect: %d %s", expected.page, response.Code, response.Body.String())
+		}
+		if expected.count > 0 && (result.Items[0].ID != expected.first || result.Items[len(result.Items)-1].ID != expected.last) {
+			t.Fatalf("filtered page %d has wrong ordering", expected.page)
+		}
+	}
+}
+
+func TestRecentFullRequestIDSearchIgnoresDateRange(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	const id = "req_AbCdEfGhIjKlMnOpQrSt"
+	a.mu.Lock()
+	a.cacheFinishedRequest(RequestLog{ID: 1, RequestID: id, Status: 200, CreatedAt: time.Now().Add(-48 * time.Hour)}, requestPayload{})
+	a.mu.Unlock()
+	for _, query := range []struct {
+		id    string
+		total int
+	}{{id, 1}, {strings.ToLower(id), 0}} {
+		response := call(h, "GET", "/api/requests?range=24h&q="+query.id+"&page=1", "", cookie)
+		var result struct{ Total int }
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Total != query.total {
+			t.Fatalf("full request ID search incorrect: %d %s", response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestRequestHistoryListsAllCachedRequestsWithoutPaging(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()

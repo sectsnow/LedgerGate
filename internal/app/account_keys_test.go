@@ -164,6 +164,36 @@ func TestImportNewAPIKeys(t *testing.T) {
 	}
 }
 
+func TestImportSub2APIKeyWithManualSecret(t *testing.T) {
+	a := testApp(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/keys/11" || r.Method != http.MethodGet {
+			t.Errorf("unexpected upstream request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `{"data":{"id":11,"name":"积木猫密钥","status":"active","key_masked":"sk-abc****1234","has_sealed_secret":false,"group_id":155}}`)
+	}))
+	defer upstream.Close()
+	tokenTestAccount(t, a, upstream.URL)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	const secret = "sk-manually-entered-complete-secret"
+	response := call(h, "POST", "/api/accounts/1/import-channels", `{"key_ids":[11],"protocols":["openai"],"manual_key":"`+secret+`"}`, cookie)
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), secret) {
+		t.Fatal(response.Code, response.Body.String())
+	}
+	var channel Channel
+	if err := a.DB.First(&channel).Error; err != nil {
+		t.Fatal("manual import did not create a channel")
+	}
+	stored, err := a.unseal(channel.APIKey)
+	if err != nil || stored != secret || channel.UpstreamKeyID == nil || *channel.UpstreamKeyID != 11 {
+		t.Fatal("manual key was not encrypted and linked to the selected upstream key")
+	}
+}
+
 func TestImportRejectsUnavailableAndIncompleteKeys(t *testing.T) {
 	for _, test := range []struct {
 		name, body string
@@ -264,6 +294,8 @@ func TestImportValidatesInputAndHonorsAccountLock(t *testing.T) {
 		`{"key_ids":[-1],"protocols":["openai"]}`,
 		`{"key_ids":[11],"protocols":["openai","openai"]}`,
 		`{"key_ids":[11],"protocols":["unknown"]}`,
+		`{"key_ids":[11,12],"protocols":["openai"],"manual_key":"sk-manual-secret"}`,
+		`{"key_ids":[11],"protocols":["openai"],"manual_key":"sk-***"}`,
 	} {
 		if response := call(h, "POST", "/api/accounts/1/import-channels", body, cookie); response.Code != 400 {
 			t.Fatal("invalid input accepted", response.Body.String())

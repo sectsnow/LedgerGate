@@ -34,14 +34,15 @@ type channelCreation struct {
 }
 
 type channelCreateInput struct {
-	RequestID       string   `json:"request_id"`
-	Name            string   `json:"name"`
-	GroupID         string   `json:"group_id"`
-	Protocols       []string `json:"protocols"`
-	Enabled         bool     `json:"enabled"`
-	UseProxy        *bool    `json:"use_proxy,omitempty"`
-	TimeoutSeconds  int      `json:"timeout_seconds"`
-	CooldownSeconds int      `json:"cooldown_seconds"`
+	RequestID        string   `json:"request_id"`
+	Name             string   `json:"name"`
+	GroupID          string   `json:"group_id"`
+	Protocols        []string `json:"protocols"`
+	Enabled          bool     `json:"enabled"`
+	UseProxy         *bool    `json:"use_proxy,omitempty"`
+	CustomMultiplier *float64 `json:"custom_multiplier,omitempty"`
+	TimeoutSeconds   int      `json:"timeout_seconds"`
+	CooldownSeconds  int      `json:"cooldown_seconds"`
 }
 
 func (a *App) accountGroups(c *gin.Context) {
@@ -109,6 +110,10 @@ func (a *App) createAccountChannel(c *gin.Context) {
 	var input channelCreateInput
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "渠道参数无效")
+		return
+	}
+	if !validMultiplier(input.CustomMultiplier) {
+		fail(c, 400, "自定义倍率必须是大于或等于 0 的有限数字")
 		return
 	}
 	input.Name = strings.TrimSpace(input.Name)
@@ -246,7 +251,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 			return
 		}
 	}
-	key, err := a.fetchImportKey(ctx, account, job.UpstreamKeyID)
+	key, err := a.fetchImportKey(ctx, account, job.UpstreamKeyID, "")
 	if err != nil && job.Secret != "" && key.ID == job.UpstreamKeyID && key.Name == job.UpstreamName && key.Importable {
 		if secret, decodeErr := a.unseal(job.Secret); decodeErr == nil && completeUpstreamKey(secret) {
 			key.Secret, err = secret, nil
@@ -266,7 +271,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 		return
 	}
 	id := job.UpstreamKeyID
-	channel := Channel{Name: input.Name, AccountID: &account.ID, UpstreamKeyID: &id, BaseURL: account.BaseURL, APIKey: a.seal(key.Secret), Protocol: input.Protocols[0], Protocols: input.Protocols, Enabled: input.Enabled, UseProxy: account.UseProxy, TimeoutSeconds: input.TimeoutSeconds, CooldownSeconds: input.CooldownSeconds}
+	channel := Channel{Name: input.Name, AccountID: &account.ID, UpstreamKeyID: &id, BaseURL: account.BaseURL, APIKey: a.seal(key.Secret), Protocol: input.Protocols[0], Protocols: input.Protocols, CustomMultiplier: input.CustomMultiplier, Enabled: input.Enabled, UseProxy: account.UseProxy, TimeoutSeconds: input.TimeoutSeconds, CooldownSeconds: input.CooldownSeconds}
 	if input.UseProxy != nil {
 		channel.UseProxy = *input.UseProxy
 	}

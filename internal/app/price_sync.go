@@ -139,10 +139,11 @@ func (a *App) syncAccountRatePrices(parent context.Context, account Account) (re
 			channel, exists := channelByID[route.ChannelID]
 			rate, known := after.Channels[route.ChannelID]
 			price := route.Pricing
-			if !exists || !known || rate.Multiplier == nil || rate.Identity != channelRateIdentity(channel) || price == nil || !price.MultiplierIncluded || price.ChannelIdentity != pricingIdentity(channel) || strings.Contains(price.Note, "独立倍率") {
+			factor := channelMultiplier(channel, rate.Multiplier)
+			if !exists || !known || factor == nil || rate.Identity != channelRateIdentity(channel) || price == nil || !price.MultiplierIncluded || price.ChannelIdentity != pricingIdentity(channel) || strings.Contains(price.Note, "独立倍率") {
 				continue
 			}
-			if price.Stale || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *rate.Multiplier || price.RateGroupID != rate.GroupID {
+			if price.Stale || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *factor || price.RateGroupID != rate.GroupID {
 				selected[route.ID] = true
 			}
 		}

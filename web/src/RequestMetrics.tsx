@@ -6,6 +6,7 @@ import { averageOutputTPS, requestTiming } from "./requestTiming";
 import { requestEndLabel } from "./requestEnd";
 import RequestIPLocation from "./RequestIPLocation";
 import { Badge, ProtocolBadge } from "./WorkspaceControls";
+import { formatChannelLabel } from "./workspaceFormat";
 import "./request-metrics.css";
 
 const exact = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -40,7 +41,7 @@ export function RequestStatusBadge({ row, showCode = false }: { row: RequestLog;
   return <Badge status={status} title={title}>{label}{showCode && row.status > 0 && <code className="http-status-code">{row.status}</code>}</Badge>;
 }
 
-function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
+export function CostDetails({ row, pending, expanded = false }: { row: RequestLog; pending: boolean; expanded?: boolean }) {
   const detail = row.cost_detail;
   const usageKnown = !row.metrics_version || row.usage_recorded && !row.usage_warning;
   const unavailable = pending ? "等待核算" : "无法估算";
@@ -63,7 +64,7 @@ function CostDetails({ row, pending }: { row: RequestLog; pending: boolean }) {
     { label: "输出", tokens: row.output_tokens, rate: detail.rates.output },
   ];
   return (
-    <details className="request-fee-details">
+    <details className="request-fee-details" open={expanded}>
       <summary><span className="request-fee-label"><ChevronRight size={13} className="request-fee-chevron" aria-hidden="true" /><ReceiptText size={14} aria-hidden="true" />费用明细{detail.tier && <span>{detail.tier}</span>}</span>{row.finished_at && <time dateTime={row.finished_at}>结束于 {date(row.finished_at)}</time>}</summary>
       <div className="request-fee-content">
         <p className="request-log-note">{detail.source === "manual" ? "手动价格" : detail.source || "价格来源未记录"}{detail.reference ? " · 公开参考价" : ""}{detail.price_model && ` · ${detail.price_model}`}{detail.source_url && <> · <a href={detail.source_url} target="_blank" rel="noreferrer">查看来源</a></>}</p>
@@ -109,7 +110,7 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
   const tps = known ? averageOutputTPS(row.output_tokens, row.duration_ms) : null;
   const hit = known && row.cache_read_recorded && row.input_tokens > 0 ? Math.min(row.cache_read_tokens, row.input_tokens) / row.input_tokens * 100 : null;
   const channelName = row.channel_name || channel?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
-  const channelLabel = row.account_name && row.account_name !== channelName ? `${row.account_name} / ${channelName}` : channelName;
+  const channelLabel = formatChannelLabel(channelName, row.account_name);
   const showRouting = row.routing_reason && (detail || !["按优先级选择可用成员", "按权重分配到此成员", "使用手动选定的成员", "备用亲和期内继续使用当前成员"].includes(row.routing_reason));
   const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : <><span className="financial-number">{money(row.cost_micros)}</span>{row.cost_status === "partial" && "（部分）"}</>;
   const startedAt = row.started_at || row.created_at;

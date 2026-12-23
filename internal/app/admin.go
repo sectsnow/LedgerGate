@@ -231,6 +231,7 @@ func (a *App) Router() http.Handler {
 		c.Status(204)
 	})
 	api.GET("/requests", a.listRequests)
+	api.GET("/request-record-stats", a.requestRecordStats)
 	api.POST("/requests/ip-locations", a.requestIPLocations)
 	api.GET("/request-quality", a.requestQuality)
 	api.GET("/request-attempt-quality", a.requestAttemptQuality)
@@ -595,14 +596,24 @@ func (a *App) saveChannel(c *gin.Context) {
 		Protocols       []string  `json:"protocols"`
 		Enabled         bool      `json:"enabled"`
 		APIKey          string    `json:"api_key"`
-		TimeoutSeconds  int       `json:"timeout_seconds"`
-		CooldownSeconds int       `json:"cooldown_seconds"`
-		Models          *[]string `json:"models"`
-		ExpectedModels  *string   `json:"expected_models"`
+		TimeoutSeconds   int             `json:"timeout_seconds"`
+		CooldownSeconds  int             `json:"cooldown_seconds"`
+		CustomMultiplier json.RawMessage `json:"custom_multiplier"`
+		Models           *[]string       `json:"models"`
+		ExpectedModels   *string         `json:"expected_models"`
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		fail(c, 400, "渠道参数无效")
 		return
+	}
+	var customMultiplier *float64
+	if len(input.CustomMultiplier) > 0 && strings.TrimSpace(string(input.CustomMultiplier)) != "null" {
+		var value float64
+		if json.Unmarshal(input.CustomMultiplier, &value) != nil || !validMultiplier(&value) {
+			fail(c, 400, "自定义倍率必须是大于或等于 0 的有限数字")
+			return
+		}
+		customMultiplier = &value
 	}
 	base, err := validURL(input.BaseURL)
 	if err != nil {
@@ -670,6 +681,9 @@ func (a *App) saveChannel(c *gin.Context) {
 		}
 	}
 	channel.Name, channel.AccountID, channel.BaseURL, channel.Enabled = strings.TrimSpace(input.Name), input.AccountID, base, input.Enabled
+	if input.CustomMultiplier != nil {
+		channel.CustomMultiplier = customMultiplier
+	}
 	channel.Protocols, channel.Protocol = input.Protocols, input.Protocols[0]
 	if input.UseProxy != nil {
 		channel.UseProxy = *input.UseProxy

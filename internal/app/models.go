@@ -63,6 +63,7 @@ type Channel struct {
 	BaseURL            string     `json:"base_url"`
 	Protocol           string     `json:"protocol"`
 	Protocols          []string   `json:"protocols" gorm:"serializer:json;type:text"`
+	CustomMultiplier   *float64   `json:"custom_multiplier"`
 	Enabled            bool       `json:"enabled"`
 	UseProxy           bool       `json:"use_proxy" gorm:"not null;default:false"`
 	AutoDisabledReason string     `json:"auto_disabled_reason" gorm:"not null;default:''"`

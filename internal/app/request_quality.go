@@ -40,7 +40,8 @@ type qualityRow struct {
 func requestQualityRange(c *gin.Context) (time.Time, time.Time, bool) {
 	now := time.Now()
 	start, end := now.Truncate(time.Hour).Add(-23*time.Hour), now
-	if c.Query("start") != "" || c.Query("end") != "" {
+	params := c.Request.URL.Query()
+	if params.Has("start") || params.Has("end") {
 		location := usageDay(now).Location()
 		var err error
 		start, err = time.ParseInLocation("2006-01-02", c.Query("start"), location)
@@ -56,6 +57,10 @@ func requestQualityRange(c *gin.Context) (time.Time, time.Time, bool) {
 		end = end.AddDate(0, 0, 1)
 		if end.After(now) {
 			end = now
+		}
+		if end.Before(start) {
+			fail(c, 400, "日期范围须为 1–365 天")
+			return time.Time{}, time.Time{}, false
 		}
 	}
 	return start, end, true

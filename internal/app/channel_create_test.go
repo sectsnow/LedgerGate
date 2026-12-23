@@ -155,6 +155,7 @@ func TestCreateUpstreamChannel(t *testing.T) {
 	for _, kind := range []string{"sub2api", "newapi"} {
 		t.Run(kind, func(t *testing.T) {
 			a, upstream, h, cookie, input, base := creationFixture(t, kind)
+			input.CustomMultiplier = floatPointer(0)
 			groups := call(h, "GET", "/api/accounts/1/upstream-groups", "", cookie)
 			var choices []upstreamRate
 			if groups.Code != 200 || json.Unmarshal(groups.Body.Bytes(), &choices) != nil || len(choices) != 2 {
@@ -171,6 +172,9 @@ func TestCreateUpstreamChannel(t *testing.T) {
 			var stored Channel
 			if err := a.DB.First(&stored, channel.ID).Error; err != nil {
 				t.Fatal(err)
+			}
+			if stored.CustomMultiplier == nil || *stored.CustomMultiplier != 0 {
+				t.Fatal("created channel lost custom multiplier")
 			}
 			secret, err := a.unseal(stored.APIKey)
 			if err != nil || secret != "sk-created-secret" || stored.APIKey == secret {
@@ -291,6 +295,11 @@ func TestCreateChannelValidationAndLock(t *testing.T) {
 		t.Fatal("duplicate protocol accepted")
 	}
 	input.Protocols = []string{"openai"}
+	input.CustomMultiplier = floatPointer(-1)
+	if response := call(h, "POST", path, jsonString(input), cookie); response.Code != 400 {
+		t.Fatal("negative multiplier accepted")
+	}
+	input.CustomMultiplier = nil
 	if !a.claimAccount(1) {
 		t.Fatal("failed to reserve account")
 	}

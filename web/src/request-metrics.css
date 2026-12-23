@@ -3,15 +3,12 @@
   min-width: 0;
   padding: var(--card-padding);
 }
-.request-record .request-log-card { padding: 12px 16px; }
 .request-log-heading {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 16px;
 }
-.request-record .request-log-heading { gap: 8px 12px; }
-.request-record .request-log-heading > .secondary { min-height: 32px; padding: 4px 12px; font-size: 13px; }
 .request-log-symbol {
   display: grid;
   place-items: center;
@@ -32,9 +29,7 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.request-record .request-log-chain { column-gap: 6px; }
 .request-log-chain strong { font-size: 16px; }
-.request-record .request-log-chain > strong { max-width: min(28ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .request-log-chain code { max-width: 26ch; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
 .request-protocol-mode { padding-inline-start: 5px; border-inline-start: 1px solid color-mix(in srgb, currentColor 30%, transparent); font-size: 11px; white-space: nowrap; }
 .request-chain-arrow { color: var(--text-muted); flex-shrink: 0; }
@@ -66,9 +61,6 @@
 .request-ip-address code { font-size: inherit; }
 .request-client-location .text-button { padding: 0; font-size: inherit; font-weight: 400; line-height: 1.5; }
 .request-ip-place { color: var(--text-muted); }
-.list-toolbar.request-toolbar { padding: 8px 12px; margin-bottom: 16px; }
-.request-toolbar .balance-period { max-width: 100%; flex-wrap: wrap; }
-.request-toolbar .balance-period button { white-space: nowrap; }
 .rejection-list article { display: grid; gap: 8px; padding: 14px 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .rejection-head, .rejection-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .rejection-head strong { font-size: 14px; }
@@ -90,7 +82,6 @@
 .cost-anomaly-analysis .balance-period { max-width: calc(100% - 32px); flex-wrap: wrap; }
 
 .request-history-panel > .request-history-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 0 0 8px; }
-.request-history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; color: var(--text-muted); font-size: 12px; }
 .request-ip-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; font-size: 12px; }
 .request-ip-toolbar > span { white-space: nowrap; }
 .request-ip-toolbar > button { white-space: nowrap; }
@@ -104,13 +95,10 @@
   border-radius: var(--radius-control);
   background: var(--surface-alt);
 }
-.request-record .request-log-metrics { padding: 8px 12px; margin-top: 8px; }
 .request-metric { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.request-record .request-metric { gap: 6px; line-height: 1.4; }
 .request-metric > span:last-child { min-width: 0; }
 .request-metric-icon { display: inline-flex; flex-shrink: 0; color: var(--text-muted); }
 .request-metric small { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
-.request-record .request-metric small { margin-bottom: 2px; }
 .request-metric strong { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
 .request-log-chain .request-metric { gap: 4px; max-width: 100%; color: var(--text-muted); }
 .request-log-chain .request-metric small {
@@ -152,8 +140,6 @@
 .request-fee-total { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; font-size: 12px; }
 .request-log-note { font-size: 12px; line-height: 1.8; color: var(--text-muted); margin-top: 16px; overflow-wrap: anywhere; }
 .request-log-footer { border-top: 1px solid var(--border); padding-top: 8px; justify-content: space-between; }
-.request-record :is(.request-fee-details, .request-log-warning, .request-log-note, .request-log-footer) { margin-top: 8px; }
-.request-record :is(.request-log-footer, .request-fee-details) { padding-top: 4px; }
 .request-detail-tools, .request-detail-id { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
 .request-detail-tools { justify-content: space-between; margin-bottom: 16px; font-size: 12px; }
 .request-detail-id code { overflow-wrap: anywhere; }
@@ -184,7 +170,6 @@
 }
 @media (max-width: 760px) {
   .request-history-panel > .request-history-heading { grid-template-columns: minmax(0, 1fr); }
-  .request-history-actions { justify-content: flex-start; }
   .request-ip-toolbar { justify-content: flex-start; }
 }
 @media (max-width: 580px) {

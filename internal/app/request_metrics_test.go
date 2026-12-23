@@ -104,6 +104,11 @@ func TestRequestMetricsCostSnapshotAndMultiplier(t *testing.T) {
 	if log.CostMicros != 31 || !log.CostDetail.RatesIncludeMultiplier {
 		t.Fatal("site prices discounted twice")
 	}
+	independent := &modelPricing{Mode: "token", Note: "使用图片独立倍率", MultiplierIncluded: true, AppliedMultiplier: floatPointer(1), ChannelIdentity: pricingIdentity(channel), priceRates: price.priceRates}
+	a.recordRequestCost(&log, result, group, Route{Pricing: independent}, channel, rate)
+	if log.CostMicros != 310 || log.CostStatus != "estimated" || log.CostDetail == nil || log.CostDetail.Multiplier == nil || *log.CostDetail.Multiplier != 1 {
+		t.Fatalf("independent multiplier price was treated as stale: %+v", log)
+	}
 	rate.Stale = true
 	a.recordRequestCost(&log, result, group, route, channel, rate)
 	if log.CostMicros != 310 || log.CostWarning == "" || log.CostDetail.MultiplierApplied {

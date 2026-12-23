@@ -180,13 +180,99 @@ func TestRefreshRotatesTokensAndRetriesCollection(t *testing.T) {
 	}
 }
 
+func TestSub2APITokenExpiredCodeTriggersRefresh(t *testing.T) {
+	a := testApp(t)
+	var refreshCalls atomic.Int32
+	var serverURL string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			if refreshCalls.Load() == 0 {
+				fmt.Fprint(w, `{"code":"TOKEN_EXPIRED","message":"Token has expired"}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"balance":25}}`)
+		case "/api/v1/auth/refresh":
+			if r.Header.Get("Origin") != serverURL || r.Header.Get("Referer") != serverURL+"/" {
+				t.Errorf("Sub2API refresh headers = Origin %q Referer %q", r.Header.Get("Origin"), r.Header.Get("Referer"))
+			}
+			refreshCalls.Add(1)
+			fmt.Fprint(w, `{"code":0,"data":{"access_token":"access-1","refresh_token":"refresh-1","expires_in":3600,"token_type":"Bearer"}}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+	serverURL = server.URL
+	account := tokenTestAccount(t, a, server.URL)
+	value, status, err := a.accountRequest(context.Background(), &account, http.MethodGet, "/api/v1/auth/me", nil)
+	balance, balanceOK := number(obj(value)["balance"])
+	if err != nil || status != http.StatusOK || !balanceOK || balance != 25 {
+		t.Fatalf("expired business response did not recover: status=%d err=%v value=%v", status, err, value)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("refresh calls = %d, want 1", refreshCalls.Load())
+	}
+	assertStoredTokens(t, a, account.ID, "access-1", "refresh-1")
+}
+
+func TestSub2APISuccessFalseTokenExpiredCodeTriggersRefresh(t *testing.T) {
+	a := testApp(t)
+	var refreshCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			if refreshCalls.Load() == 0 {
+				fmt.Fprint(w, `{"success":false,"code":"TOKEN_EXPIRED","message":"Token has expired"}`)
+				return
+			}
+			fmt.Fprint(w, `{"success":true,"data":{"balance":25}}`)
+		case "/api/v1/auth/refresh":
+			refreshCalls.Add(1)
+			fmt.Fprint(w, `{"code":0,"data":{"access_token":"access-1","refresh_token":"refresh-1"}}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+	account := tokenTestAccount(t, a, server.URL)
+	value, status, err := a.accountRequest(context.Background(), &account, http.MethodGet, "/api/v1/auth/me", nil)
+	balance, ok := number(obj(value)["balance"])
+	if err != nil || status != http.StatusOK || !ok || balance != 25 {
+		t.Fatalf("expired business response did not recover: status=%d err=%v value=%v", status, err, value)
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("refresh calls = %d, want 1", refreshCalls.Load())
+	}
+}
+
+func TestAccountRequestRejectsNumericBusinessErrorCodes(t *testing.T) {
+	for _, code := range []string{`500`, `"500"`} {
+		t.Run(code, func(t *testing.T) {
+			a := testApp(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"code":%s,"data":{"balance":25}}`, code)
+			}))
+			defer server.Close()
+			account := tokenTestAccount(t, a, server.URL)
+			value, status, err := a.accountRequest(context.Background(), &account, http.MethodGet, "/api/v1/auth/me", nil)
+			if err == nil || err != errAccountRejected || status != http.StatusOK || value != nil {
+				t.Fatalf("business error code was accepted: status=%d err=%v value=%v", status, err, value)
+			}
+		})
+	}
+}
+
 func TestRefreshFailureAndRetryBound(t *testing.T) {
 	for _, test := range []struct {
 		name, body                            string
 		status                                int
 		noRefresh, retryUnauthorized, success bool
 	}{
-		{name: "revoked_refresh", status: 401, body: `{"message":"secret-upstream-detail"}`},
+		{name: "revoked_refresh", status: 401, body: `{"code":401,"reason":"REFRESH_TOKEN_INVALID","message":"secret-upstream-detail"}`},
 		{name: "temporary_failure", status: 503, body: `{}`},
 		{name: "invalid_json", status: 200, body: `<html>error</html>`},
 		{name: "missing_access", status: 200, body: `{"data":{"refresh_token":"unusable-new-refresh"}}`},
@@ -223,6 +309,9 @@ func TestRefreshFailureAndRetryBound(t *testing.T) {
 			}
 			if err != nil && strings.Contains(err.Error(), "secret-upstream-detail") {
 				t.Fatal("upstream error leaked secret material")
+			}
+			if test.name == "revoked_refresh" && (err == nil || !strings.Contains(err.Error(), "REFRESH_TOKEN_INVALID")) {
+				t.Fatalf("refresh reason was not preserved: %v", err)
 			}
 			if test.noRefresh {
 				if refreshCalls.Load() != 0 {

@@ -252,7 +252,7 @@ func upstreamRoutePrice(account Account, channel Channel, model string, catalog 
 		return nil, "渠道地址与关联账户不同"
 	}
 	rate, ok := readRateSnapshot(account.Rates).Channels[channel.ID]
-	if !ok || rate.Identity != channelRateIdentity(channel) || rate.Multiplier == nil {
+	if !ok || rate.Identity != channelRateIdentity(channel) || channelMultiplier(channel, rate.Multiplier) == nil {
 		return nil, "尚未确认渠道所属分组和实际倍率"
 	}
 	price := catalog[rate.GroupID][strings.ToLower(model)]
@@ -262,7 +262,7 @@ func upstreamRoutePrice(account Account, channel Channel, model string, catalog 
 	if price.Mode == "token" && (price.Input == nil || price.Output == nil) {
 		return nil, "上游未提供完整输入输出单价"
 	}
-	factor := *rate.Multiplier
+	factor := *channelMultiplier(channel, rate.Multiplier)
 	if strings.Contains(price.Note, "独立倍率") {
 		factor = 1
 	}
@@ -270,7 +270,8 @@ func upstreamRoutePrice(account Account, channel Channel, model string, catalog 
 	price.MultiplierIncluded, price.AppliedMultiplier = true, &factor
 	price.RateGroupID = rate.GroupID
 	if strings.ToUpper(strings.TrimSpace(account.Currency)) != "USD" {
-		price.Reference, price.Note = true, "上游账户币种非 USD，此处展示站点美元参考价"
+		price.Reference = true
+		price.Note = strings.Trim(price.Note+"；上游账户币种非 USD，此处展示站点美元参考价", "；")
 	}
 	price.Note = strings.TrimPrefix(price.Note, "；")
 	if !price.Reference {

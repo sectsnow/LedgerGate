@@ -40,6 +40,17 @@ func rateNumber(value any) *float64 {
 	return &rate
 }
 
+func validMultiplier(value *float64) bool {
+	return value == nil || *value >= 0 && !math.IsNaN(*value) && !math.IsInf(*value, 0)
+}
+
+func channelMultiplier(channel Channel, collected *float64) *float64 {
+	if channel.CustomMultiplier != nil {
+		return channel.CustomMultiplier
+	}
+	return collected
+}
+
 func readRateSnapshot(raw string) rateSnapshot {
 	var snapshot rateSnapshot
 	_ = json.Unmarshal([]byte(raw), &snapshot)

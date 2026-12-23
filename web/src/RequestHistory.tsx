@@ -1,18 +1,29 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { Download, FileSearch, FileText } from "lucide-react";
-import { api, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
-import RequestMetrics, { RequestStatusBadge } from "./RequestMetrics";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Archive, Database, DatabaseZap, Download, FileText, Gauge, Inbox, Info, RefreshCw, RotateCcw, ShieldAlert, Timer, Zap } from "lucide-react";
+import { api, protocolNames, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
+import RequestMetrics, { CostDetails, RequestStatusBadge } from "./RequestMetrics";
 import JsonBody from "./JsonBody";
 import { attemptStatusLabel, requestEndLabel } from "./requestEnd";
 import CopyButton from "./CopyButton";
 import GatewayRejections from "./GatewayRejections";
 import { Badge, Pagination, ProtocolBadge, SearchInput } from "./WorkspaceControls";
-import { RequestIPLocations, RequestIPLookupToolbar, RequestIPLookupError } from "./RequestIPLocation";
+import RequestIPLocation, { RequestIPLocations, RequestIPLookupToolbar, RequestIPLookupError } from "./RequestIPLocation";
+import RequestRecordSummary from "./RequestRecordSummary";
+import { averageOutputTPS, requestTiming } from "./requestTiming";
+import { formatChannelLabel } from "./workspaceFormat";
+import { requestRecordInitialRange, requestRecordRangeParams, type RequestRecordDateRange } from "./requestRecordSummaryData";
+import { requestCostTooltip, requestRecordTooltipPosition, requestTokenTooltip } from "./requestRecordTooltip";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
 const active = (row: RequestLog) => row.state === "running" || row.state === "streaming";
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
 const count = (value: number | undefined) => (value || 0).toLocaleString("zh-CN");
+const requestColumns = ["时间／请求 ID", "模型", "密钥／渠道", "端点／请求", "Token", "费用", "延迟", "IP 地址"];
+const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+const clock = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+type RequestHistoryFilters = { key: string; model: string; channel: string; protocol: string; request_type: string };
+const emptyRequestHistoryFilters: RequestHistoryFilters = { key: "", model: "", channel: "", protocol: "", request_type: "" };
 
 function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number; summaryOnly?: boolean; dialog: DialogComponent; close: () => void }) {
   const [value, setValue] = useState<RequestDetail | null>(null);
@@ -93,18 +104,208 @@ function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number
   </Dialog>;
 }
 
-export function RequestList({ rows, channels, small, dialog, summaryOnly = false }: { rows: RequestLog[]; summaryOnly?: boolean; channels: ChannelRow[]; small?: boolean; dialog: DialogComponent }) {
+function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: RequestLog[]; channels: ChannelRow[]; dialog: DialogComponent; summaryOnly: boolean; loading: boolean }) {
+  const Dialog = dialog;
   const [selected, setSelected] = useState<number | null>(null);
+  const [metricDetail, setMetricDetail] = useState<{ row: RequestLog; kind: "tokens" | "cost" } | null>(null);
+  const [hoverDetail, setHoverDetail] = useState<{ row: RequestLog; kind: "tokens" | "cost"; anchor: HTMLButtonElement } | null>(null);
+  const hoverDetailId = useId();
   return <>
-    {!rows.length ? <div className="empty"><div className="empty-symbol"><FileSearch size={25} aria-hidden="true" /></div><p>暂无请求记录</p></div> : <div className="request-records">{rows.map(row => <div key={row.id} className="request-record" onClick={event => {
-      if (!(event.target as Element).closest("button, a, details, input, select")) setSelected(row.id);
-    }}>
-      <RequestMetrics row={row} channel={channels.find(item => item.channel.id === row.channel_id)} small={small}>
-        <button className="secondary" type="button" aria-label={`查看请求 ${row.request_id}`} onClick={() => setSelected(row.id)}>查看详情</button>
-      </RequestMetrics>
-    </div>)}</div>}
+    {rows.length ? <div className="table-scroll" role="region" aria-label="请求明细表" tabIndex={0}>
+      <table className="request-table"><thead><tr>
+        {requestColumns.map(label => <th key={label} scope="col">{label}</th>)}
+      </tr></thead><tbody>
+        {rows.map(row => {
+          const pending = active(row);
+          const usageKnown = !row.metrics_version || row.usage_recorded && !row.usage_warning;
+          const channelName = row.channel_name || channels.find(item => item.channel.id === row.channel_id)?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
+          const channel = formatChannelLabel(channelName, row.account_name);
+          const keyName = row.key_name || (row.key_id ? `密钥 #${row.key_id}` : "未记录");
+          const first = requestTiming(row).firstWordMS;
+          const outputTPS = usageKnown ? averageOutputTPS(row.output_tokens, row.duration_ms) : null;
+          const cacheHitRate = usageKnown && row.cache_read_recorded && row.input_tokens > 0 ? Math.min(row.cache_read_tokens, row.input_tokens) / row.input_tokens * 100 : null;
+          const protocol = protocolNames[row.protocol] || row.protocol || "未知协议";
+          const upstreamProtocol = protocolNames[row.upstream_protocol] || row.upstream_protocol || "未记录";
+          const started = row.started_at || row.created_at;
+          const timestamp = new Date(started);
+          return <tr key={row.id}>
+            <td data-label="时间／请求 ID">
+              <div className="request-table-cell-content">
+                <time dateTime={started}>{date.format(timestamp)}<span className="table-sub">{clock.format(timestamp)}</span></time>
+                <div className="request-id-cell">
+                  <button className="request-id-button" type="button" title={row.request_id} aria-label={`查看请求 ${row.request_id}`} onClick={() => setSelected(row.id)}>{row.request_id}</button>
+                  <CopyButton text={row.request_id} label="复制" />
+                </div>
+              </div>
+            </td>
+            <td data-label="模型">
+              <div className="request-table-cell-content">
+                <strong className={`request-cell-label${row.model ? " model-identifier" : ""}`} title={row.model}>{row.model || "未指定模型"}</strong>
+                {row.upstream_model && row.upstream_model !== row.model && <span className="table-sub request-upstream-model" title={row.upstream_model}>上游 {row.upstream_model}</span>}
+              </div>
+            </td>
+            <td data-label="密钥／渠道">
+              <div className="request-table-cell-content">
+                <div className="request-key-line">
+                  <span className="request-cell-label" title={keyName}>{keyName}</span>
+                  <RequestStatusBadge row={row} showCode />
+                </div>
+                <span className="table-sub request-channel-label" title={channel}>{channel}</span>
+              </div>
+            </td>
+            <td data-label="端点／请求">
+              <div className="request-table-cell-content">
+                <span className="request-cell-label" title={`${protocol} → ${upstreamProtocol}`}>{protocol}</span>
+                {row.upstream_protocol && row.upstream_protocol !== row.protocol && <span className="table-sub" title={upstreamProtocol}>上游 {upstreamProtocol}</span>}
+                <div className="request-type-pair">
+                  <span className={`request-type-badge${row.stream ? " is-stream" : ""}`}>{row.stream ? "流式" : "非流式"}</span>
+                </div>
+              </div>
+            </td>
+            <td data-label="Token">
+              <div className="request-table-cell-content">
+                <div className="request-token-cell">
+                  <div className="request-token-topline">
+                    {usageKnown ? <>
+                      <div className="request-token-pair">
+                        <span><b aria-hidden="true">↓</b>{count(row.input_tokens)}</span>
+                        <span className="request-token-output">
+                          <span><b aria-hidden="true">↑</b>{count(row.output_tokens)}</span>
+                          {row.cache_write_tokens > 0 && <span className="request-cache-token request-cache-write" role="img" aria-label={`缓存写入 ${count(row.cache_write_tokens)}`}>
+                            <DatabaseZap size={14} aria-hidden="true" />{count(row.cache_write_tokens)}
+                          </span>}
+                        </span>
+                      </div>
+                    </> : <div className="request-token-unavailable">
+                      <span>{pending && !row.usage_warning ? "等待用量" : "未提供"}</span>
+                    </div>}
+                    <MetricInfoButton row={row} kind="tokens" tooltipId={hoverDetailId} active={hoverDetail?.anchor.id === `request-tokens-${row.id}`} onShow={anchor => setHoverDetail({ row, kind: "tokens", anchor })} onHide={anchor => setHoverDetail(current => current?.anchor === anchor ? null : current)} onClick={() => setMetricDetail({ row, kind: "tokens" })} />
+                  </div>
+                  {usageKnown && <>
+                    {row.cache_read_tokens > 0 && <span className="request-cache-token request-cache-read" role="img" aria-label={`缓存读取 ${count(row.cache_read_tokens)}`}>
+                      <Database size={14} aria-hidden="true" />{count(row.cache_read_tokens)}
+                    </span>}
+                    {cacheHitRate != null && <span className="table-sub request-cache-rate">缓存命中率 {cacheHitRate.toFixed(2)}%</span>}
+                  </>}
+                </div>
+              </div>
+            </td>
+            <td data-label="费用">
+              <div className="request-table-cell-content">
+                <div className="request-cost-line">
+                  <div className="request-cost-value">
+                    <span>{pending ? "等待核算" : row.cost_status === "unknown" ? "未知" : <span className="financial-number">${(row.cost_micros / 1e6).toFixed(6)}</span>}</span>
+                  </div>
+                  <MetricInfoButton row={row} kind="cost" tooltipId={hoverDetailId} active={hoverDetail?.anchor.id === `request-cost-${row.id}`} onShow={anchor => setHoverDetail({ row, kind: "cost", anchor })} onHide={anchor => setHoverDetail(current => current?.anchor === anchor ? null : current)} onClick={() => setMetricDetail({ row, kind: "cost" })} />
+                </div>
+                {!pending && row.cost_status === "partial" && <span className="table-sub">已知小计</span>}
+              </div>
+            </td>
+            <td data-label="延迟">
+              <div className="request-table-cell-content request-latency-cell">
+                <span className="request-latency-first" title="首字"><Zap size={13} aria-hidden="true" /><small>首字</small><strong>{first != null ? seconds(first) : !row.stream ? "—" : pending ? "等待" : "未记录"}</strong></span>
+                <span className="request-latency-total" title="总耗时"><Timer size={13} aria-hidden="true" /><small>总耗时</small><strong>{seconds(row.duration_ms)}</strong></span>
+                <span className="request-latency-rate" title="平均输出 TPS"><Gauge size={13} aria-hidden="true" /><small>TPS</small><strong>{outputTPS == null ? "—" : `${outputTPS.toFixed(1)} t/s`}</strong></span>
+              </div>
+            </td>
+            <td data-label="IP 地址">
+              <div className="request-table-cell-content request-ip-cell">
+                <RequestIPLocation ip={row.client_ip} compact />
+              </div>
+            </td>
+          </tr>;
+        })}
+      </tbody></table>
+    </div> : <div className="request-table-empty" role="status"><Inbox size={48} aria-hidden="true" /><p>{loading ? "正在读取请求记录…" : "暂无匹配的请求记录"}</p></div>}
+    {hoverDetail && <RequestMetricTooltip id={hoverDetailId} row={hoverDetail.row} kind={hoverDetail.kind} anchor={hoverDetail.anchor} />}
     {selected !== null && <Detail key={`${summaryOnly}-${selected}`} id={selected} summaryOnly={summaryOnly} dialog={dialog} close={() => setSelected(null)} />}
+    {metricDetail && <Dialog title={metricDetail.kind === "tokens" ? "Token 用量明细" : "费用明细"} close={() => setMetricDetail(null)}>
+      {metricDetail.kind === "tokens" ? <TokenDetails row={metricDetail.row} /> : <div className="request-record-cost-detail">
+        {active(metricDetail.row) && !metricDetail.row.cost_detail ? <p className="field-hint">请求仍在进行，费用正在核算。</p> : <CostDetails row={metricDetail.row} pending={active(metricDetail.row)} expanded />}
+      </div>}
+    </Dialog>}
   </>;
+}
+
+function MetricInfoButton({ row, kind, tooltipId, active: isActive, onShow, onHide, onClick }: {
+  row: RequestLog;
+  kind: "tokens" | "cost";
+  tooltipId: string;
+  active: boolean;
+  onShow: (anchor: HTMLButtonElement) => void;
+  onHide: (anchor: HTMLButtonElement) => void;
+  onClick: () => void;
+}) {
+  const label = kind === "tokens" ? "Token" : "费用";
+  return <button
+    id={`request-${kind}-${row.id}`}
+    className="request-record-info-button"
+    type="button"
+    aria-label={`查看${label}明细`}
+    aria-describedby={isActive ? tooltipId : undefined}
+    onPointerEnter={event => { if (event.pointerType !== "touch") onShow(event.currentTarget); }}
+    onPointerLeave={event => { if (document.activeElement !== event.currentTarget) onHide(event.currentTarget); }}
+    onFocus={event => onShow(event.currentTarget)}
+    onBlur={event => onHide(event.currentTarget)}
+    onClick={event => { onHide(event.currentTarget); onClick(); }}
+  ><Info size={14} aria-hidden="true" /></button>;
+}
+
+function RequestMetricTooltip({ id, row, kind, anchor }: { id: string; row: RequestLog; kind: "tokens" | "cost"; anchor: HTMLButtonElement }) {
+  const tooltip = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: 0, top: 0, side: "right" as "left" | "right" });
+  useLayoutEffect(() => {
+    function updatePosition() {
+      if (!tooltip.current || !anchor.isConnected) return;
+      const size = tooltip.current.getBoundingClientRect();
+      const nextPosition = requestRecordTooltipPosition(anchor.getBoundingClientRect(), size, {
+        width: document.documentElement.clientWidth || window.innerWidth,
+        height: window.innerHeight,
+      });
+      setPosition(nextPosition);
+    }
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [anchor]);
+  return createPortal(<div ref={tooltip} id={id} className="request-metric-tooltip" role="tooltip" data-kind={kind} data-side={position.side} style={{ left: position.left, top: position.top }}>
+    <strong className="request-metric-tooltip-heading">{kind === "tokens" ? "Token 用量明细" : "费用明细"}</strong>
+    {kind === "tokens" ? <TokenDetails row={row} compact /> : <CostTooltipDetails row={row} />}
+  </div>, document.body);
+}
+
+function CostTooltipDetails({ row }: { row: RequestLog }) {
+  const { detail, label, total, warning } = requestCostTooltip(row);
+  return <div className="request-cost-tooltip-details">
+    {detail && <>
+      <div className="request-tooltip-row"><span>基础估算</span><b>{detail.base}</b></div>
+      <div className="request-tooltip-row"><span>渠道倍率</span><b>{detail.multiplier}</b></div>
+      <div className="request-tooltip-row"><span>计价来源</span><b>{detail.source}</b></div>
+      {detail.tier && <div className="request-tooltip-row"><span>计价区间</span><b>{detail.tier}</b></div>}
+      {detail.model && <div className="request-tooltip-row"><span>计价模型</span><b>{detail.model}</b></div>}
+    </>}
+    <div className="request-tooltip-row request-tooltip-total"><span>{label}</span><b>{total}</b></div>
+    {warning && <p className="request-tooltip-warning">{warning}</p>}
+  </div>;
+}
+
+function TokenDetails({ row, compact = false }: { row: RequestLog; compact?: boolean }) {
+  const values = requestTokenTooltip(row);
+  return <div className="request-record-token-detail">
+    {!compact && <p className="request-record-detail-model">{row.model || "未指定模型"}</p>}
+    <dl>
+      <div className="request-token-detail-input"><dt><FileText size={15} aria-hidden="true" />输入</dt><dd>{values.input}</dd></div>
+      <div className="request-token-detail-output"><dt><FileText size={15} aria-hidden="true" />输出</dt><dd>{values.output}</dd></div>
+      {(!compact || values.cacheReadRecorded) && <div className="request-token-detail-read"><dt><Database size={15} aria-hidden="true" />缓存读取</dt><dd>{values.cacheRead}</dd></div>}
+      {(!compact || values.cacheWriteRecorded) && <div className="request-token-detail-write"><dt><DatabaseZap size={15} aria-hidden="true" />缓存写入</dt><dd>{values.cacheWrite}</dd></div>}
+      <div className="request-token-detail-total"><dt><FileText size={15} aria-hidden="true" />总 Token</dt><dd>{values.total}</dd></div>
+    </dl>
+    {!compact && <p className="request-record-detail-note">输入总量包含缓存读取和缓存写入。总 Token 按输入与输出相加，不重复累计缓存明细。</p>}
+  </div>;
 }
 
 export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:DialogComponent}) {
@@ -130,22 +331,34 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
 export default function RequestHistory({ channels, dialog, revision, initialQuery = "" }: { channels: ChannelRow[]; dialog: DialogComponent; revision: number; initialQuery?: string }) {
   const [source, setSource] = useState<"recent" | "history" | "blocked">("recent");
   const [page, setPage] = useState(1);
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  const [range, setRange] = useState<RequestRecordDateRange>(() => requestRecordInitialRange(new Date()));
   const [fallback, setFallback] = useState(false);
   const summaryOnly = source === "history";
+  const pageSize = summaryOnly ? 50 : 20;
   const [draft, setDraft] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
+  const [filterDraft, setFilterDraft] = useState<RequestHistoryFilters>(emptyRequestHistoryFilters);
+  const [filters, setFilters] = useState<RequestHistoryFilters>(emptyRequestHistoryFilters);
   const [state, setState] = useState("");
   const [data, setData] = useState<RequestListResult | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     if (draft.trim() === query) return;
     const timer = setTimeout(() => {setQuery(draft.trim());setPage(1);}, 250);
     return () => clearTimeout(timer);
   }, [draft, query]);
+  useEffect(() => {
+    if (JSON.stringify(filterDraft) === JSON.stringify(filters)) return;
+    const timer = setTimeout(() => { setFilters(filterDraft); setPage(1); }, 250);
+    return () => clearTimeout(timer);
+  }, [filterDraft, filters]);
   const polling = !summaryOnly || (page === 1 && !query && !state);
   useEffect(() => {
     if (source === "blocked") return;
+    setData(null);
+    setError("");
     const controller = new AbortController();
     const { signal } = controller;
     let pending = false;
@@ -154,7 +367,7 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
       pending = true;
       setLoading(true);
       try {
-        const params = new URLSearchParams({ q: query, state, ...(summaryOnly ? { page: String(page) } : {}) });
+		const params = new URLSearchParams({ q: query, state, ...filters, ...requestRecordRangeParams(range), page: String(page), page_size: String(pageSize) });
         const value = await api<RequestListResult>(`/${summaryOnly ? "request-summaries" : "requests"}?${params}`, "GET", undefined, signal);
         if (signal.aborted) return;
         if (!summaryOnly && !state && !value.total && query === initialQuery && /^(?:req|test)_[\w-]{20}$/.test(query) && !fallback) {
@@ -163,41 +376,75 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
           setData(null);
           return;
         }
+        const lastPage = Math.max(1, Math.ceil(value.total / pageSize));
+        if (page > lastPage) { setPage(lastPage); return; }
         setData(value);
         setError("");
-      } catch (error) { if (!signal.aborted) setError((error as Error).message); }
+      } catch (error) { if (!signal.aborted) { setData(null); setError((error as Error).message); } }
       finally { pending = false; if (!signal.aborted) setLoading(false); }
     }
     void load();
     const timer = polling ? window.setInterval(() => { if (!document.hidden) void load(); }, 2000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [query, state, revision, summaryOnly, page, source, initialQuery, fallback, polling]);
+  }, [query, state, filters, revision, refreshRevision, summaryOnly, page, pageSize, range, source, initialQuery, fallback, polling]);
   const requestIPs = data?.items.flatMap(row => row.client_ip ? [row.client_ip] : []) ?? [];
-  return <RequestIPLocations key={String(summaryOnly)}>
-    <div className="list-toolbar request-toolbar">
-      <div className="balance-period" role="group" aria-label="请求记录来源">
-        {([["recent","近期与正文"],["history","历史摘要"],["blocked","网关拦截"]] as const).map(([id,label]) =>
-          <button key={id} aria-pressed={source === id} onClick={() => {
+  const hasFilters = !!draft || !!state || Object.values(filterDraft).some(Boolean);
+  const updateFilter = (name: keyof RequestHistoryFilters, value: string) => {
+    setFilterDraft(current => ({ ...current, [name]: value }));
+    setPage(1);
+  };
+  return <div className="request-history">
+    <RequestRecordSummary revision={revision + refreshRevision} range={range} onRangeChange={next => { setRange(next); setPage(1); setData(null); }} />
+    <RequestIPLocations key={String(summaryOnly)}>
+    <section className="panel request-details-panel" aria-label="请求明细">
+      <div className="request-source-tabs" role="group" aria-label="请求记录来源">
+        {([["recent", "近期与正文", FileText], ["history", "历史摘要", Archive], ["blocked", "网关拦截", ShieldAlert]] as const).map(([id, label, Icon]) =>
+          <button type="button" key={id} aria-pressed={source === id} onClick={() => {
             if (source === id) return;
             setSource(id); setPage(1); setState(""); setData(null); setError("");
-          }}>{label}</button>)}
+          }}><Icon size={16} aria-hidden="true" />{label}</button>)}
       </div>
-      {source !== "blocked" && <select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
-        <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
-      </select>}
-      <SearchInput aria-label="搜索请求记录" placeholder={source === "blocked" ? "搜索状态、IP、密钥、原因或拦截编号" : "搜索 IP、模型、渠道、密钥或请求编号"} value={draft} onValueChange={setDraft} />
-    </div>
-    {source === "blocked" ? <GatewayRejections query={query} revision={revision} /> : <>
-    {fallback && summaryOnly && query === initialQuery && <p className="field-hint" role="status">近期缓存中未找到此请求，已切换至历史摘要。</p>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-    <section className="request-history-panel">
-      <div className="panel-heading request-history-heading"><div><h2 className="icon-heading"><FileText size={18} aria-hidden="true" />{summaryOnly ? "历史请求摘要" : "近期请求"}</h2><p>{summaryOnly ? "摘要跨重启保留，不含正文或上游错误原文；默认 7 天、5000 条，系统设置可调整。" : "已结束请求及正文最多缓存 50 条、32 MiB，进行中请求另计。正文重启后清空，摘要和用量统计保留。"}</p></div><div className="request-history-actions"><span>共 {count(data?.total)} 条 · 进行中 {count(data?.active)} 条</span>{requestIPs.length > 0 && <RequestIPLookupToolbar ips={requestIPs} />}</div></div>
-      <RequestIPLookupError />
-      <RequestList key={String(summaryOnly)} rows={data?.items || []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} />
-      <div className="request-pagination">
-        <span>{summaryOnly && "每页 50 条 · "}{polling ? "每 2 秒自动刷新" : "已暂停自动刷新"}{loading ? " · 正在读取…" : ""}</span>
-        {summaryOnly && <Pagination page={page} pageSize={50} total={data?.total ?? 0} disabled={loading} onPageChange={setPage} />}
+      <div className="request-toolbar">
+        <div className="request-filter-fields">
+          <label className="request-filter-field request-search-field">
+            <span>搜索</span>
+            <SearchInput id="request-record-search" aria-label="搜索请求记录" placeholder={source === "blocked" ? "状态、IP、密钥、原因或拦截编号" : "IP、模型、渠道、密钥或请求编号"} value={draft} onValueChange={value => {setDraft(value);setPage(1);}} />
+          </label>
+          {source !== "blocked" && <>
+            <label className="request-filter-field"><span>调用密钥</span><SearchInput aria-label="按调用密钥筛选" placeholder="输入密钥名称" value={filterDraft.key} onValueChange={value => updateFilter("key", value)} /></label>
+            <label className="request-filter-field"><span>模型</span><SearchInput aria-label="按模型筛选" placeholder="输入模型名称" value={filterDraft.model} onValueChange={value => updateFilter("model", value)} /></label>
+            <label className="request-filter-field"><span>渠道</span><SearchInput aria-label="按渠道筛选" placeholder="输入渠道名称" value={filterDraft.channel} onValueChange={value => updateFilter("channel", value)} /></label>
+            <label className="request-filter-field"><span>请求类型</span><select aria-label="按请求类型筛选" value={filterDraft.request_type} onChange={event => updateFilter("request_type", event.target.value)}>
+              <option value="">全部类型</option><option value="stream">流式</option><option value="sync">非流式</option>
+            </select></label>
+            <label className="request-filter-field"><span>接入协议</span><select aria-label="按接入协议筛选" value={filterDraft.protocol} onChange={event => updateFilter("protocol", event.target.value)}>
+              <option value="">全部协议</option>{Object.entries(protocolNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}<option value="unknown">未知协议</option>
+            </select></label>
+            <label className="request-filter-field request-state-field"><span>状态</span><select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
+              <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
+            </select></label>
+          </>}
+        </div>
+        <div className="request-toolbar-actions">
+          <button className="secondary" type="button" onClick={() => setRefreshRevision(current => current + 1)}><RefreshCw size={14} aria-hidden="true" />刷新</button>
+          <button className="secondary" type="button" disabled={!hasFilters} onClick={() => {
+            setDraft(""); setQuery(""); setFilterDraft(emptyRequestHistoryFilters); setFilters(emptyRequestHistoryFilters); setState(""); setPage(1);
+          }}><RotateCcw size={14} aria-hidden="true" />重置</button>
+          {source !== "blocked" && requestIPs.length > 0 && <RequestIPLookupToolbar ips={requestIPs} />}
+        </div>
       </div>
-    </section></>}
-  </RequestIPLocations>;
+      {source === "blocked" ? <GatewayRejections query={query} revision={revision + refreshRevision} /> : <>
+        {fallback && summaryOnly && query === initialQuery && <p className="field-hint" role="status">近期缓存中未找到此请求，已切换至历史摘要。</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <RequestIPLookupError />
+        <RequestList rows={data?.items ?? []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} loading={!data && loading} />
+        {(data?.total ?? 0) > 0 && <div className="request-pagination">
+          <span>共 {count(data?.total)} 条{!summaryOnly && !!data?.active && ` · ${count(data.active)} 条进行中`} · {polling ? "自动刷新" : "已暂停自动刷新"}</span>
+          <Pagination page={page} pageSize={pageSize} total={data?.total ?? 0} disabled={loading && !data} onPageChange={setPage} />
+        </div>}
+        <p className="request-retention">{summaryOnly ? "摘要跨重启保留，不含正文或上游错误原文。默认保留 7 天、最多 5000 条，可在系统设置调整。" : "已结束请求及正文最多缓存 50 条、32 MiB，进行中请求另计。重启后仍可查看历史摘要。"}</p>
+      </>}
+    </section>
+    </RequestIPLocations>
+  </div>;
 }

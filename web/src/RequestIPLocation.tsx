@@ -56,10 +56,15 @@ export function RequestIPLookupError() {
   return lookup?.error ? <p className="form-error" role="alert">{lookup.error}，可重新获取。</p> : null;
 }
 
-export default function RequestIPLocation({ ip }: { ip?: string }) {
+export default function RequestIPLocation({ ip, compact = false }: { ip?: string; compact?: boolean }) {
   const lookup = useContext(IPLookupContext);
   const location = ip ? lookup?.locations[ip] : undefined;
   const loading = ip && lookup?.loading.includes(ip);
+  const place = !ip ? "未记录" : location ? <span className="request-ip-place" title={location}>{location}</span> : lookup ? <button className="text-button" type="button" disabled={!!lookup.loading.length} aria-label={`获取 ${ip} 的地区`} onClick={() => void lookup.lookup([ip])}>{loading ? "正在获取…" : "获取地区"}</button> : "未获取";
+  if (compact) return <>
+    <code className="request-cell-label" title={ip}>{ip || "未记录"}</code>
+    {ip && <span className="table-sub request-client-location">{place}</span>}
+  </>;
   return <>
     <span className="request-metric request-client-ip" title="按可信代理配置识别的客户端 IP">
       <span className="request-metric-icon"><Network size={16} aria-hidden="true" /></span>
@@ -67,9 +72,7 @@ export default function RequestIPLocation({ ip }: { ip?: string }) {
     </span>
     <span className="request-metric request-client-location">
       <span className="request-metric-icon"><MapPin size={16} aria-hidden="true" /></span>
-      <span><small>地区</small><strong>
-        {!ip ? "未记录" : location ? <span className="request-ip-place" title={location}>{location}</span> : lookup ? <button className="text-button" type="button" disabled={!!lookup.loading.length} aria-label={`获取 ${ip} 的地区`} onClick={() => void lookup.lookup([ip])}>{loading ? "正在获取…" : "获取地区"}</button> : "未获取"}
-      </strong></span>
+      <span><small>地区</small><strong>{place}</strong></span>
     </span>
   </>;
 }

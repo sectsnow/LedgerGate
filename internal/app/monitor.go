@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,46 @@ func number(value any) (float64, bool) {
 		return 0, false
 	}
 }
+func responseCode(value any) string {
+	switch value := value.(type) {
+	case string:
+		return strings.ToUpper(strings.TrimSpace(value))
+	case json.Number:
+		return value.String()
+	case float64:
+		if value == float64(int64(value)) {
+			return strconv.FormatInt(int64(value), 10)
+		}
+	}
+	return ""
+}
+func authResponseCode(code string) bool {
+	switch code {
+	case "401", "403", "INVALID_TOKEN", "TOKEN_EXPIRED", "ACCESS_TOKEN_EXPIRED", "TOKEN_REVOKED", "REFRESH_TOKEN_INVALID", "REFRESH_TOKEN_EXPIRED", "REFRESH_TOKEN_REUSED":
+		return true
+	default:
+		return false
+	}
+}
+func failedResponseCode(code string) bool {
+	if code == "" || code == "0" || code == "200" {
+		return false
+	}
+	if authResponseCode(code) {
+		return true
+	}
+	value, err := strconv.ParseFloat(code, 64)
+	return err == nil && value != 0 && value != 200
+}
+func responseAuthCode(value object) string {
+	for _, key := range []string{"reason", "code"} {
+		code := responseCode(value[key])
+		if authResponseCode(code) {
+			return code
+		}
+	}
+	return ""
+}
 func integer(value any) int64     { result, _ := number(value); return int64(result) }
 func jsonString(value any) string { raw, _ := json.Marshal(value); return string(raw) }
 
@@ -95,7 +136,7 @@ func (a *App) doAccountRequest(ctx context.Context, account *Account, method, pa
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "LedgerGate/0.1")
 	authRequest := path == "/api/user/login" || path == "/api/user/auth/refresh" || path == "/api/v1/auth/login" || path == "/api/v1/auth/refresh"
-	if account.Kind == "newapi" && authRequest {
+	if authRequest && (account.Kind == "newapi" || account.Kind == "sub2api") {
 		base, _ := url.Parse(account.BaseURL)
 		origin := base.Scheme + "://" + base.Host
 		req.Header.Set("Origin", origin)
@@ -132,28 +173,34 @@ func (a *App) doAccountRequest(ctx context.Context, account *Account, method, pa
 		return nil, 0, fmt.Errorf("账户接口：%w", err)
 	}
 	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	if err != nil || len(raw) > 2<<20 {
+		return nil, resp.StatusCode, errors.New("账户接口响应读取失败或超过 2 MiB")
+	}
 	for _, cookies := range responseCookies {
 		*cookies = resp.Cookies()
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if value, decodeErr := decodeJSON(raw); decodeErr == nil {
+			code := responseAuthCode(obj(value))
+			if authResponseCode(code) {
+				return nil, http.StatusUnauthorized, fmt.Errorf("账户接口要求重新认证（%s）", code)
+			}
+		}
 		return nil, resp.StatusCode, fmt.Errorf("账户接口返回 HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
-	if err != nil || len(raw) > 2<<20 {
-		return nil, resp.StatusCode, errors.New("账户接口响应读取失败或超过 2 MiB")
 	}
 	value, err := decodeJSON(raw)
 	if err != nil {
 		return nil, resp.StatusCode, errors.New("账户接口未返回合法 JSON")
 	}
 	mapped := obj(value)
+	if code := responseAuthCode(mapped); code != "" {
+		return nil, http.StatusUnauthorized, fmt.Errorf("账户接口要求重新认证（%s）", code)
+	}
 	if success, ok := mapped["success"].(bool); ok && !success {
 		return nil, resp.StatusCode, errAccountRejected
 	}
-	if code, ok := number(mapped["code"]); ok && code != 0 && code != 200 {
-		if code == 401 || code == 403 {
-			return nil, int(code), errors.New("账户接口要求重新认证")
-		}
+	if failedResponseCode(responseCode(mapped["code"])) {
 		return nil, resp.StatusCode, errAccountRejected
 	}
 	if data, exists := mapped["data"]; exists {

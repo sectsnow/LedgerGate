@@ -51,7 +51,6 @@
 .dashboard-onboarding .inline-actions { flex-wrap: wrap; }
 .analysis-toolbar h2 { margin-bottom: 8px; font-size: var(--heading-subsection); }
 .analytics-trend { margin-bottom: 24px; }
-.analysis-back { margin-bottom: 16px; }
 .analysis-detail { margin-bottom: 24px; }
 .analysis-detail .request-insights { padding-top: 1px; }
 .account-finance-panel { margin-block: 16px; }

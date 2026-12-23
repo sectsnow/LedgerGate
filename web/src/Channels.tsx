@@ -336,16 +336,21 @@ export function Channels({
 
 export function ChannelRate({ row }: { row?: ChannelRow }) {
   const rate = row?.rate;
+  const customMultiplier = row?.channel.custom_multiplier;
+  const currentMultiplier = customMultiplier ?? rate?.multiplier ?? null;
   return (
     <td className="channel-rate">
-      <strong>{rate ? multiplier(rate.multiplier) : "—"}</strong>
+      <strong>{currentMultiplier == null ? "—" : multiplier(currentMultiplier)}</strong>
       {row && (
         <small className="table-sub" title={rate?.group}>
-          {rate?.group ||
+          {customMultiplier != null ? "自定义倍率" : rate?.group ||
             (row.channel.account_id ? "未匹配上游分组" : "未关联账户")}
         </small>
       )}
-      {rate?.base_multiplier != null &&
+      {customMultiplier != null && rate?.multiplier != null && customMultiplier !== rate.multiplier && (
+        <small className="table-sub">采集 {multiplier(rate.multiplier)}</small>
+      )}
+      {customMultiplier == null && rate?.base_multiplier != null &&
         rate.multiplier != null &&
         rate.base_multiplier !== rate.multiplier && (
           <small className="table-sub">
@@ -353,7 +358,7 @@ export function ChannelRate({ row }: { row?: ChannelRow }) {
           </small>
         )}
       {row?.rate_stale && (
-        <small className="table-sub">上次采集，最新倍率采集失败</small>
+        <small className="table-sub">{customMultiplier != null ? "倍率采集失败，自定义值仍生效" : "上次采集，最新倍率采集失败"}</small>
       )}
     </td>
   );
@@ -557,6 +562,7 @@ export function ChannelForm({
   const [form, setForm] = useState(() => ({
     name: "",
     account_id: initialAccount?.id ?? null,
+    custom_multiplier: null,
     base_url: initialAccount?.base_url || "",
     enabled: true,
     use_proxy: initialAccount?.use_proxy ?? false,
@@ -708,6 +714,26 @@ export function ChannelForm({
                   </option>
                 ))}
               </select>
+            </Field>
+          </div>
+          <div className="full">
+            <Field
+              label="自定义倍率"
+              hint="留空沿用上游采集值；填写后覆盖采集值，0 也有效。参考价格按此倍率估算，手动价格按录入值计费。已同步的上游专属价格需重新同步后应用新倍率。"
+            >
+              <input
+                type="number"
+                min="0"
+                step="any"
+                disabled={busy}
+                value={form.custom_multiplier ?? ""}
+                onChange={(event) =>
+                  set(
+                    "custom_multiplier",
+                    event.target.value === "" ? null : Number(event.target.value),
+                  )
+                }
+              />
             </Field>
           </div>
           {!row && form.account_id != null && (

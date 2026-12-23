@@ -9,13 +9,13 @@ function TrendMarker({ x, y, color, marker }: { x: number; y: number; color: str
     : <circle className="request-trend-marker" cx={x} cy={y} r={3} style={{ stroke: color }} />;
 }
 
-export default function RequestTrend({ points }: { points: RequestTrendPoint[] }) {
+export default function RequestTrend({ points, initialMetric = "requests" }: { points: RequestTrendPoint[]; initialMetric?: RequestTrendMetric }) {
   const container = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(900);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
-  const [metric, setMetric] = useState<RequestTrendMetric>("requests");
+  const [metric, setMetric] = useState<RequestTrendMetric>(initialMetric);
   const tooltipID = useId();
   const { label, series } = requestTrendMetrics[metric];
   useEffect(() => {

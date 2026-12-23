@@ -149,35 +149,85 @@ func (a *App) listRequestSummaries(c *gin.Context) {
 		fail(c, 400, "摘要状态无效")
 		return
 	}
+	filters, ok := parseRequestHistoryFilters(c)
+	if !ok {
+		return
+	}
 	query := a.DB.WithContext(c.Request.Context()).Model(&RequestSummary{}).Where("created_at >= ?", time.Now().AddDate(0, 0, -a.runtimeOptions().digestDays()))
+	fullIDSearch := fullRequestID.MatchString(q)
+	start, end, filterByDate, ok := requestHistoryDateRange(c)
+	if !ok {
+		return
+	}
+	if filterByDate && !fullIDSearch {
+		query = query.Where("created_at >= ? AND created_at < ?", start, end)
+	}
 	if state != "" {
 		query = query.Where("state = ?", state)
 	}
-	if fullRequestID.MatchString(q) {
+	if fullIDSearch {
 		query = query.Where("request_id = ?", q)
-	} else if q != "" {
-		query = query.Where("instr(lower(request_id), lower(?)) > 0 OR instr(lower(model), lower(?)) > 0 OR instr(lower(channel_name), lower(?)) > 0 OR instr(lower(key_name), lower(?)) > 0 OR instr(lower(client_ip), lower(?)) > 0", q, q, q, q, q)
-	}
-	var total int64
-	if query.Count(&total).Error != nil {
-		fail(c, 500, "读取请求摘要失败")
-		return
-	}
-	rows := []RequestSummary{}
-	if query.Order("id DESC").Offset((page-1)*50).Limit(50).Find(&rows).Error != nil {
-		fail(c, 500, "读取请求摘要失败")
-		return
 	}
 	items := []RequestLog{}
-	for _, row := range rows {
-		var value struct {
-			Request RequestLog `json:"request"`
-		}
-		if json.Unmarshal([]byte(row.Data), &value) != nil {
-			fail(c, 500, "请求摘要损坏")
+	var total int64
+	filterInMemory := filters != (requestHistoryFilters{}) || q != "" && !fullIDSearch
+	if filterInMemory {
+		rows, err := query.Select("data, COALESCE(request_id, ''), COALESCE(model, ''), COALESCE(channel_name, ''), COALESCE(key_name, ''), COALESCE(client_ip, '')").Order("id DESC").Rows()
+		if err != nil {
+			fail(c, 500, "读取请求摘要失败")
 			return
 		}
-		items = append(items, value.Request)
+		defer rows.Close()
+		search := strings.ToLower(q)
+		if fullIDSearch {
+			search = ""
+		}
+		offset := int64((page - 1) * 50)
+		for rows.Next() {
+			var data string
+			var indexed RequestLog
+			if err := rows.Scan(&data, &indexed.RequestID, &indexed.Model, &indexed.ChannelName, &indexed.KeyName, &indexed.ClientIP); err != nil {
+				fail(c, 500, "读取请求摘要失败")
+				return
+			}
+			var value struct {
+				Request RequestLog `json:"request"`
+			}
+			if json.Unmarshal([]byte(data), &value) != nil {
+				fail(c, 500, "请求摘要损坏")
+				return
+			}
+			if filters.matches(value.Request) && (requestSearchMatches(value.Request, search) || requestSearchMatches(indexed, search)) {
+				if total >= offset && len(items) < 50 {
+					items = append(items, value.Request)
+				}
+				total++
+			}
+		}
+		if rows.Err() != nil {
+			fail(c, 500, "读取请求摘要失败")
+			return
+		}
+	} else {
+		rows := []RequestSummary{}
+		if query.Count(&total).Error != nil {
+			fail(c, 500, "读取请求摘要失败")
+			return
+		}
+		if query.Order("id DESC").Offset((page-1)*50).Limit(50).Find(&rows).Error != nil {
+			fail(c, 500, "读取请求摘要失败")
+			return
+		}
+		for _, row := range rows {
+			var value struct {
+				Request RequestLog `json:"request"`
+			}
+			if json.Unmarshal([]byte(row.Data), &value) != nil {
+				fail(c, 500, "请求摘要损坏")
+				return
+			}
+			items = append(items, value.Request)
+		}
 	}
 	c.JSON(200, gin.H{"items": items, "total": total, "page": page, "page_size": 50, "active": 0})
 }

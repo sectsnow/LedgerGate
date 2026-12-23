@@ -265,6 +265,7 @@ func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, 
 	log.ChannelName, log.UpstreamModel, log.UpstreamProtocol = channel.Name, route.Model, protocol
 	log.AccountName = ""
 	result := requestRate{Linked: channel.AccountID != nil}
+	result.Multiplier = channel.CustomMultiplier
 	if !result.Linked {
 		return result
 	}
@@ -277,11 +278,11 @@ func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, 
 	}
 	log.AccountName = account.Name
 	result.Currency = account.Currency
-	result.Stale = account.Status == "error" || strings.Contains(account.Warnings, "倍率采集失败")
+	result.Stale = channel.CustomMultiplier == nil && (account.Status == "error" || strings.Contains(account.Warnings, "倍率采集失败"))
 	rate, exists := readRateSnapshot(account.Rates).Channels[channel.ID]
 	if exists && rate.Identity == channelRateIdentity(channel) {
 		result.Group = rate.Group
-		if rate.Multiplier != nil && !math.IsNaN(*rate.Multiplier) && !math.IsInf(*rate.Multiplier, 0) && *rate.Multiplier >= 0 {
+		if channel.CustomMultiplier == nil && rate.Multiplier != nil && !math.IsNaN(*rate.Multiplier) && !math.IsInf(*rate.Multiplier, 0) && *rate.Multiplier >= 0 {
 			result.Multiplier = rate.Multiplier
 		}
 	}
@@ -316,11 +317,19 @@ func (result completion) recordLogUsage(log *RequestLog) {
 
 func (a *App) recordRequestCost(log *RequestLog, result completion, group Group, route Route, channel Channel, rate requestRate) {
 	log.CostSource, log.CostDetail = "", nil
+	if channel.CustomMultiplier != nil {
+		rate.Multiplier, rate.Stale = channel.CustomMultiplier, false
+	}
 	if log.UpstreamProtocol == "gemini" && result.UsageSeen && (!result.InputSeen || !result.OutputSeen) && result.UsageWarning == "" {
 		result.UsageWarning = "上游未返回完整的输入和输出 Token 用量"
 	}
 	result.recordLogUsage(log)
 	price, warning := a.requestPricing(group, route, channel)
+	if price != nil && price.MultiplierIncluded && !strings.Contains(price.Note, "独立倍率") && (rate.Multiplier == nil || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *rate.Multiplier) {
+		log.CostMicros, log.CostStatus = 0, "unknown"
+		log.CostWarning = "渠道倍率已变化，请重新同步价格"
+		return
+	}
 	log.CostMicros, log.CostStatus, log.CostWarning = pricedCost(result, price)
 	if warning != "" {
 		log.CostWarning = warning
@@ -339,9 +348,6 @@ func (a *App) recordRequestCost(log *RequestLog, result completion, group Group,
 	if price.MultiplierIncluded {
 		detail.RatesIncludeMultiplier, detail.MultiplierApplied = true, true
 		detail.Multiplier = price.AppliedMultiplier
-		if rate.Multiplier != nil && price.AppliedMultiplier != nil && *rate.Multiplier != *price.AppliedMultiplier {
-			log.CostWarning = strings.Trim(log.CostWarning+"；计价倍率与当前渠道倍率不同，请重新同步价格", "；")
-		}
 	}
 	for _, tier := range price.Tiers {
 		if result.Input >= tier.Min && (tier.Max == nil || result.Input < *tier.Max) {
@@ -349,8 +355,8 @@ func (a *App) recordRequestCost(log *RequestLog, result completion, group Group,
 			break
 		}
 	}
-	// 站点报价已包含分组倍率，只有公开参考价需要再应用渠道倍率。
-	if group.priceMode() != "manual" && price.Reference && !price.MultiplierIncluded && log.CostStatus == "estimated" && rate.Linked {
+	// 已烘焙报价保留同步时倍率，公开参考价在请求时应用渠道倍率。
+	if group.priceMode() != "manual" && price.Reference && !price.MultiplierIncluded && log.CostStatus == "estimated" && (rate.Linked || channel.CustomMultiplier != nil) {
 		if rate.Multiplier != nil && !rate.Stale {
 			log.CostMicros, log.CostStatus, warning = pricedCost(result, price, rate.Multiplier)
 			detail.MultiplierApplied = true

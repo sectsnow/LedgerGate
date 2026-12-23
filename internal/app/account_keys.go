@@ -202,7 +202,7 @@ func upstreamKeyDigest(kind, secret string) string {
 	return digest(secret)
 }
 
-func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64) (upstreamKey, error) {
+func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64, manualKey string) (upstreamKey, error) {
 	path := fmt.Sprintf("/api/v1/keys/%d", id)
 	if account.Kind == "newapi" {
 		path = fmt.Sprintf("/api/token/%d", id)
@@ -221,7 +221,9 @@ func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64) (u
 	if !key.Importable {
 		return key, fmt.Errorf("密钥“%s”已停用、过期、耗尽或状态未知", key.Name)
 	}
-	if account.Kind == "newapi" {
+	if manualKey != "" {
+		key.Secret = manualKey
+	} else if account.Kind == "newapi" {
 		value, _, err := a.accountRequest(ctx, account, http.MethodPost, fmt.Sprintf("/api/token/%d/key", id), nil)
 		if err != nil {
 			return key, fmt.Errorf("读取密钥 #%d 完整内容失败（%w）", id, err)
@@ -239,9 +241,15 @@ func (a *App) importAccountChannels(c *gin.Context) {
 	var input struct {
 		KeyIDs    []int64  `json:"key_ids"`
 		Protocols []string `json:"protocols"`
+		ManualKey string   `json:"manual_key"`
 	}
 	if c.ShouldBindJSON(&input) != nil || len(input.KeyIDs) == 0 || len(input.KeyIDs) > 100 || len(input.Protocols) == 0 || len(input.Protocols) > 4 {
 		fail(c, 400, "请选择 1–100 把密钥和至少一种上游协议")
+		return
+	}
+	input.ManualKey = strings.TrimSpace(input.ManualKey)
+	if input.ManualKey != "" && (len(input.KeyIDs) != 1 || len(input.ManualKey) > 8192 || !completeUpstreamKey(input.ManualKey)) {
+		fail(c, 400, "手动录入 Key 时只能选择一把密钥，并填写完整的 API Key")
 		return
 	}
 	seenProtocols, seenKeys := map[string]bool{}, map[int64]bool{}
@@ -281,10 +289,14 @@ func (a *App) importAccountChannels(c *gin.Context) {
 	skipped := []Channel{}
 	for _, id := range input.KeyIDs {
 		if channel, found := known[id]; found {
+			if input.ManualKey != "" {
+				fail(c, 409, "该密钥已关联渠道，请编辑已有渠道")
+				return
+			}
 			skipped = append(skipped, channel)
 			continue
 		}
-		key, err := a.fetchImportKey(ctx, account, id)
+		key, err := a.fetchImportKey(ctx, account, id, input.ManualKey)
 		if err != nil {
 			fail(c, 502, err.Error())
 			return

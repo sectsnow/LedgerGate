@@ -1,27 +1,58 @@
 import { useEffect, useState, type MouseEvent } from "react";
-import * as NavigationMenu from "@radix-ui/react-navigation-menu";
-import { ArrowRight, ChevronDown, LogOut, Menu, Search, Settings2, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowRight, ChevronRight, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, Settings2, UserRound, type LucideIcon } from "lucide-react";
 import BrandMark from "./BrandMark";
 import { Dialog, SearchInput } from "./WorkspaceControls";
-import { workspacePage } from "./workspaceNavigation";
+import { analyticsTabs, monitorTabs, settingsTabs, workspacePage } from "./workspaceNavigation";
 
-type WorkspacePage = { id: string; name: string; icon: LucideIcon };
+type WorkspacePage = { id: string; name: string; icon: LucideIcon; parent?: string };
+const pageTabs: Partial<Record<string, readonly { id: string; name: string }[]>> = {
+  analytics: analyticsTabs,
+  monitor: monitorTabs,
+  settings: settingsTabs,
+};
+const compactSidebarQuery = "(max-width: 1150px)";
 
-export default function WorkspaceHeader({ groups, current, badAccounts, navigate, logout }: {
+export default function WorkspaceHeader({ groups, route, badAccounts, navigate, logout }: {
   groups: { name: string; pages: WorkspacePage[] }[];
-  current: string;
+  route: string;
   badAccounts: number;
   navigate: (id: string) => void;
   logout: () => void;
 }) {
   const [dialog, setDialog] = useState<"search" | "navigation" | null>(null);
   const [query, setQuery] = useState("");
+  const [sidebarPreference, setSidebarPreference] = useState<boolean | null>(() => {
+    try {
+      const saved = localStorage.getItem("ledgergate-sidebar-collapsed");
+      return saved === null ? null : saved === "1";
+    } catch { return null; }
+  });
+  const [compact, setCompact] = useState(() => window.matchMedia(compactSidebarQuery).matches);
+  const collapsed = sidebarPreference ?? compact;
   const shortcut = navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K";
   const keyword = query.trim().toLowerCase();
-  const matches = groups.flatMap(group => group.pages.filter(page => page.name.includes(keyword) || page.id.includes(keyword)));
+  const pages = groups.flatMap(group => group.pages);
+  const matches = keyword ? pages.flatMap(page => [
+    page,
+    ...(pageTabs[page.id] ?? []).map(tab => ({
+      id: `${page.id}/${tab.id}`, name: tab.name, icon: page.icon, parent: page.name,
+    })),
+  ]).filter(page => page.name.toLowerCase().includes(keyword) || page.id.includes(keyword)) : pages;
+  const [current, section, detail] = route.split("/");
+  const currentPage = pages.find(page => page.id === current);
+  const accountChannels = current === "accounts" && !!section;
+  const analysisDetail = current === "analytics" && detail === "detail" && analyticsTabs.find(tab => tab.id === section);
   const accountCount = badAccounts > 0 && (
     <span className="badge low nav-count" aria-label={`${badAccounts} 个账户需处理`}>{badAccounts}</span>
   );
+
+  useEffect(() => {
+    const media = window.matchMedia(compactSidebarQuery);
+    const update = () => setCompact(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     const searchShortcut = (event: KeyboardEvent) => {
@@ -48,13 +79,15 @@ export default function WorkspaceHeader({ groups, current, badAccounts, navigate
     navigate(id);
   }
 
-  function link(item: WorkspacePage, closeAfterSelect = false) {
+  function link(item: WorkspacePage, closeAfterSelect = false, className?: string, active = current === item.id) {
     return (
       <a
         key={item.id}
+        className={className}
         href={`#${workspacePage(item.id)}`}
-        aria-label={item.name}
-        aria-current={current === item.id ? "page" : undefined}
+        title={item.name}
+        aria-label={item.parent ? `${item.name}，${item.parent}` : item.name}
+        aria-current={active ? "page" : undefined}
         onClick={closeAfterSelect ? (event: MouseEvent<HTMLAnchorElement>) => {
           if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
           event.preventDefault();
@@ -62,7 +95,8 @@ export default function WorkspaceHeader({ groups, current, badAccounts, navigate
         } : undefined}
       >
         <item.icon className="workspace-link-icon" size={17} aria-hidden="true" />
-        <span>{item.name}</span>
+        <span className={className ? "workspace-sidebar-label" : undefined}>{item.name}</span>
+        {item.parent && <small className="workspace-search-parent">{item.parent}</small>}
         {item.id === "accounts" && accountCount}
       </a>
     );
@@ -70,35 +104,61 @@ export default function WorkspaceHeader({ groups, current, badAccounts, navigate
 
   return (
     <header className="workspace-bar">
-      <div className="workspace-bar-inner">
-        <a className="brand" href="#overview" aria-label="LedgerGate 首页">
-          <BrandMark />
-          <span>LedgerGate</span>
-        </a>
-        <NavigationMenu.Root className="workspace-nav" aria-label="工作区" delayDuration={120} skipDelayDuration={0}>
-          <NavigationMenu.List className="workspace-nav-list">
-            {groups.map(group => (
-              <NavigationMenu.Item className="workspace-nav-item" key={group.name} value={group.name}>
-                {group.pages.length === 1 ? (
-                  <NavigationMenu.Link active={current === group.pages[0].id} asChild>{link(group.pages[0])}</NavigationMenu.Link>
-                ) : (
-                  <>
-                    <NavigationMenu.Trigger className="workspace-nav-trigger" data-current={group.pages.some(page => page.id === current) || undefined}>
-                      {group.name}
-                      {group.pages.some(page => page.id === "accounts") && accountCount}
-                      <ChevronDown size={14} aria-hidden="true" />
-                    </NavigationMenu.Trigger>
-                    <NavigationMenu.Content className="workspace-nav-content">
-                      {group.pages.map(item => (
-                        <NavigationMenu.Link key={item.id} active={current === item.id} asChild>{link(item)}</NavigationMenu.Link>
-                      ))}
-                    </NavigationMenu.Content>
-                  </>
-                )}
-              </NavigationMenu.Item>
-            ))}
-          </NavigationMenu.List>
-        </NavigationMenu.Root>
+      <aside className={`workspace-sidebar${collapsed ? " is-collapsed" : ""}`} aria-label="工作区导航">
+        <div className="workspace-sidebar-header">
+          <a className="workspace-sidebar-brand" href="#overview" aria-label="LedgerGate 首页">
+            <BrandMark />
+            <span className="workspace-sidebar-label">LedgerGate</span>
+          </a>
+        </div>
+        <nav className="workspace-sidebar-nav" aria-label="工作区">
+          {groups.map(group => (
+            <div className="workspace-sidebar-group" key={group.name}>
+              <span className="workspace-sidebar-group-label">{group.name}</span>
+              <div className="workspace-sidebar-group-links">
+                {group.pages.map(item => link(item, false, "workspace-sidebar-link"))}
+              </div>
+            </div>
+          ))}
+        </nav>
+        <div className="workspace-sidebar-footer">
+          <button
+            type="button"
+            className="workspace-sidebar-collapse"
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-pressed={collapsed}
+            onClick={() => {
+              const next = !collapsed;
+              setSidebarPreference(next);
+              try { localStorage.setItem("ledgergate-sidebar-collapsed", next ? "1" : "0"); } catch { /* 浏览器禁用存储时保留本页选择。 */ }
+            }}
+          >
+            {collapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}
+            <span className="workspace-sidebar-label">{collapsed ? "展开侧栏" : "收起侧栏"}</span>
+          </button>
+        </div>
+      </aside>
+      <div className="workspace-topbar">
+        <button
+          type="button"
+          className="icon-button workspace-menu"
+          aria-label="打开工作区导航"
+          aria-haspopup="dialog"
+          onClick={() => setDialog("navigation")}
+        >
+          <Menu size={20} aria-hidden="true" />
+        </button>
+        {(accountChannels || analysisDetail) && currentPage && (
+          <nav className="workspace-breadcrumb" aria-label="面包屑导航">
+            <a href={`#${workspacePage(currentPage.id)}`}>{currentPage.name}</a>
+            <ChevronRight size={14} aria-hidden="true" />
+            {analysisDetail && <>
+              <a href={`#analytics/${analysisDetail.id}`}>{analysisDetail.name}</a>
+              <ChevronRight size={14} aria-hidden="true" />
+            </>}
+            <span aria-current="page">{accountChannels ? "渠道" : "详情"}</span>
+          </nav>
+        )}
         <div className="workspace-actions">
           <button
             type="button"
@@ -111,15 +171,6 @@ export default function WorkspaceHeader({ groups, current, badAccounts, navigate
             <Search size={16} aria-hidden="true" />
             <span>搜索</span>
             <kbd aria-hidden="true">{shortcut}</kbd>
-          </button>
-          <button
-            type="button"
-            className="icon-button workspace-menu"
-            aria-label="打开工作区导航"
-            aria-haspopup="dialog"
-            onClick={() => setDialog("navigation")}
-          >
-            <Menu size={20} aria-hidden="true" />
           </button>
           <details
             className="workspace-user"
@@ -163,7 +214,7 @@ export default function WorkspaceHeader({ groups, current, badAccounts, navigate
             </SearchInput>
           </form>
           <nav className="workspace-dialog-links" aria-label="页面搜索结果">
-            {matches.length ? matches.map(item => link(item, true)) : <p role="status">没有匹配的页面</p>}
+            {matches.length ? matches.map(item => link(item, true, undefined, route === item.id)) : <p role="status">没有匹配的页面</p>}
           </nav>
         </Dialog>
       )}

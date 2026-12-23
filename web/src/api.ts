@@ -66,6 +66,7 @@ export type Channel = {
   base_url: string;
   protocol: string;
   protocols: string[];
+  custom_multiplier: number | null;
   enabled: boolean;
   use_proxy: boolean;
   auto_disabled_reason: string;
@@ -284,6 +285,36 @@ export type RequestLog = {
   summary_only?: boolean;
 };
 export type RequestListResult = { items: RequestLog[]; total: number; active: number };
+export type RequestRecordStats = {
+  start: number;
+  step: number;
+  buckets: number;
+  series: {
+    at: number;
+    requests: number;
+    errors: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_micros: number;
+    cost_unknown_requests: number;
+    cost_partial_requests: number;
+    duration_ms: number;
+  }[];
+  models: RequestRecordDistribution[];
+  channels: RequestRecordDistribution[];
+  protocols: RequestRecordDistribution[];
+  protocols_retention_days: number;
+  protocols_limit: number;
+};
+export type RequestRecordDistribution = {
+  id: string;
+  name: string;
+  requests: number;
+  tokens: number;
+  cost_micros: number;
+  cost_unknown_requests: number;
+  cost_partial_requests: number;
+};
 export type RequestDetail = {
   request: RequestLog;
   detail: {

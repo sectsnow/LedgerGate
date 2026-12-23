@@ -31,6 +31,7 @@ export default function ImportChannels({
   const [data, setData] = useState<UpstreamKeyPage | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
   const [protocols, setProtocols] = useState(["openai"]);
+  const [manualKey, setManualKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -73,8 +74,13 @@ export default function ImportChannels({
           const result = await api<ChannelImportResult>(
             `/accounts/${account.id}/import-channels`,
             "POST",
-            { key_ids: selected, protocols },
+            {
+              key_ids: selected,
+              protocols,
+              manual_key: manualKey.trim() || undefined,
+            },
           );
+          setManualKey("");
           await imported(result);
         } catch (error) {
           setError((error as Error).message);
@@ -105,6 +111,20 @@ export default function ImportChannels({
         </div>
         <small>所选协议应用于本次导入的渠道，转发时优先使用客户端协议。</small>
       </fieldset>
+      <label className="field">
+        手动录入完整 Key（可选）
+        <input
+          type="password"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={8192}
+          disabled={busy || selected.length !== 1}
+          value={manualKey}
+          placeholder="上游只返回掩码时粘贴完整 API Key"
+          onChange={(event) => setManualKey(event.target.value)}
+        />
+        <small>先选中一把上游密钥，再填写与该密钥 ID 对应的完整 Key；留空时使用上游返回值。</small>
+      </label>
       <div className="import-toolbar">
         <span>
           已选 {selected.length} 把密钥{data ? ` · 共 ${data.total} 把` : ""}
@@ -115,6 +135,7 @@ export default function ImportChannels({
           disabled={loading || busy}
           onClick={() => {
             setSelected([]);
+            setManualKey("");
             setReload((value) => value + 1);
           }}
         >
@@ -141,7 +162,8 @@ export default function ImportChannels({
                         aria-label="选择本页可导入密钥"
                         disabled={!available.length || busy}
                         checked={allSelected}
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          setManualKey("");
                           setSelected((previous) =>
                             event.target.checked
                               ? [
@@ -154,8 +176,8 @@ export default function ImportChannels({
                                   (id) =>
                                     !available.some((key) => key.id === id),
                                 ),
-                          )
-                        }
+                          );
+                        }}
                       />
                     </th>
                     <th>名称 / 分组</th>
@@ -175,13 +197,14 @@ export default function ImportChannels({
                           disabled={
                             !key.importable || !!key.imported_channel_id || busy
                           }
-                          onChange={(event) =>
+                          onChange={(event) => {
+                            setManualKey("");
                             setSelected((previous) =>
                               event.target.checked
                                 ? [...previous, key.id]
                                 : previous.filter((id) => id !== key.id),
-                            )
-                          }
+                            );
+                          }}
                         />
                       </td>
                       <td>
@@ -215,7 +238,16 @@ export default function ImportChannels({
               )}
             </div>
             <div className="import-pagination">
-              <Pagination page={page} pageSize={data.page_size} total={data.total} disabled={busy} onPageChange={setPage} />
+              <Pagination
+                page={page}
+                pageSize={data.page_size}
+                total={data.total}
+                disabled={busy}
+                onPageChange={(value) => {
+                  setManualKey("");
+                  setPage(value);
+                }}
+              />
             </div>
           </>
         )
@@ -242,6 +274,7 @@ export default function ImportChannels({
             loading ||
             !selected.length ||
             selected.length > 100 ||
+            (!!manualKey.trim() && selected.length !== 1) ||
             !protocols.length
           }
         >

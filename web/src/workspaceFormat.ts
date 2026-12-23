@@ -11,11 +11,18 @@ export function protocolsOf(channel?: Channel): string[] {
   return channel?.protocol ? [channel.protocol] : [];
 }
 
+export function formatChannelLabel(channelName: string, accountName?: string): string {
+  if (!accountName || channelName === accountName || channelName.startsWith(`${accountName} · `)) {
+    return channelName;
+  }
+  return `${accountName} / ${channelName}`;
+}
+
 export function channelLabel(channel: Channel, accounts: AccountRow[]): string {
-  const account = accounts.find(
+  const accountName = accounts.find(
     (row) => row.account.id === channel.account_id,
-  )?.account;
-  return `${account?.name || "直连供应商"} / ${channel.name}`;
+  )?.account.name;
+  return accountName ? formatChannelLabel(channel.name, accountName) : `直连供应商 / ${channel.name}`;
 }
 
 export const date = (value: string | null) =>

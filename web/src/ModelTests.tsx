@@ -28,7 +28,7 @@ const protocolStorageKey = "ledgergate-model-test-protocol";
 export default function ModelTests({ channels, accounts, groups, revision, changed }: {
   channels: ChannelRow[]; accounts: AccountRow[]; groups: Group[]; revision: number; changed: () => Promise<void>;
 }) {
-  const [accountID, setAccountID] = useState("");
+  const [selectedAccountID, setAccountID] = useState("");
   const [selectedChannelID, setChannelID] = useState(channels[0]?.channel.id || 0);
   const [keyChoice, setKeyChoice] = useState("saved");
   const [key, setKey] = useState("");
@@ -56,9 +56,14 @@ export default function ModelTests({ channels, accounts, groups, revision, chang
   const [removal, setRemoval] = useState<ModelRemoval | null>(null);
   const action = useRef<AbortController | null>(null);
   const lastLoad = useRef<{ channelID: number; revision: number } | null>(null);
+  const channelAccountIDs = new Set(channels.map(({ channel }) => channel.account_id));
+  const accountID = channelAccountIDs.has(selectedAccountID === "direct" ? null : Number(selectedAccountID)) ? selectedAccountID : "";
   const filteredChannels = channels.filter(row => !accountID || (accountID === "direct" ? row.channel.account_id == null : row.channel.account_id === Number(accountID)));
   const channel = (filteredChannels.find(row => row.channel.id === selectedChannelID) || filteredChannels[0])?.channel;
   const channelID = channel?.id || 0;
+  useEffect(() => {
+    if (selectedAccountID !== accountID) setAccountID(accountID);
+  }, [selectedAccountID, accountID]);
   useEffect(() => {
     const channelChanged = lastLoad.current?.channelID !== channelID;
     if (!channelChanged && (busy || lastLoad.current?.revision === revision)) return;
@@ -187,8 +192,8 @@ export default function ModelTests({ channels, accounts, groups, revision, chang
       <div className="model-test-fields">
         <label className="field">上游账户<select aria-label="测试上游账户" value={accountID} disabled={!!busy} onChange={event => setAccountID(event.target.value)}>
           <option value="">全部账户</option>
-          {accounts.map(row => <option key={row.account.id} value={row.account.id}>{row.account.name}</option>)}
-          {channels.some(row => row.channel.account_id == null) && <option value="direct">直连供应商</option>}
+          {accounts.filter(({ account }) => channelAccountIDs.has(account.id)).map(({ account }) => <option key={account.id} value={account.id}>{account.name}</option>)}
+          {channelAccountIDs.has(null) && <option value="direct">直连供应商</option>}
         </select></label>
         <label className="field">渠道<select aria-label="测试渠道" value={channelID} disabled={!!busy || !filteredChannels.length} onChange={event => setChannelID(Number(event.target.value))}>
         {!filteredChannels.length && <option value={0}>该账户暂无渠道</option>}

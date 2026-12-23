@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { version } from "../package.json";
-import { ArrowLeft, ArrowUpRight, BellRing, ChartColumnIncreasing, CircleAlert, Database, FlaskConical, Gauge, History, KeyRound, LoaderCircle, Network, Plus, Radio, RefreshCw, SearchX, Settings2, ShieldCheck, Timer, Users, X } from "lucide-react";
+import { ArrowUpRight, BellRing, ChartColumnIncreasing, CircleAlert, Database, FlaskConical, Gauge, History, KeyRound, LoaderCircle, Network, Plus, Radio, RefreshCw, SearchX, Settings2, ShieldCheck, Timer, Users, X } from "lucide-react";
 import { api, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Group, type PriceSyncResult, type RuntimeOptions, type Settings } from "./api";
 import { AccountDetail, AccountForm, Accounts } from "./Accounts";
 import AdminPasswordPanel, { adminPasswordError } from "./AdminPasswordPanel";
@@ -34,6 +34,8 @@ import "./style.css";
 import "./themes.css";
 import "./workspace-layout.css";
 import "./genesis.css";
+import "./sidebar-layout.css";
+import "./request-records.css";
 
 const BackupPanel = lazy(() => import("./BackupPanel"));
 const DataTransferPanel = lazy(() => import("./DataTransferPanel"));
@@ -322,21 +324,12 @@ function App() {
   };
   return (
     <div className="shell">
-      <WorkspaceHeader groups={navigationGroups} current={current.id} badAccounts={badAccounts} navigate={navigate} logout={() => void logout()} />
+      <WorkspaceHeader groups={navigationGroups} route={route} badAccounts={badAccounts} navigate={navigate} logout={() => void logout()} />
       <main>
         <div className="page-content" role="region" aria-label={`${pageTitle}内容`} tabIndex={0}>
           <header className="topbar" data-page={current.id}>
             <div className="page-header">
               <div>
-                {accountID && (
-                  <button
-                    className="text-button account-back"
-                    onClick={() => navigate("accounts")}
-                  >
-                    <ArrowLeft size={15} />
-                    返回上游账户
-                  </button>
-                )}
                 <h1 title={pageTitle}>{pageTitle}</h1>
                 {selectedAccount && (
                   <p className="account-channel-site" title={selectedAccount.base_url}>
