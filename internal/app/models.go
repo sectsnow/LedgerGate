@@ -37,7 +37,7 @@ type Account struct {
 	Announcements       string     `json:"announcements"`
 	Warnings            string     `json:"warnings"`
 	CheckedAt           *time.Time `json:"checked_at"`
-	NextCheckAt         time.Time  `json:"next_check_at"`
+	NextCheckAt         time.Time  `json:"next_check_at" gorm:"index"`
 	CreatedAt           time.Time  `json:"created_at"`
 	Revision            int        `json:"-"`
 }
@@ -155,6 +155,8 @@ type RequestLog struct {
 	ReasoningEffort    string             `json:"reasoning_effort" gorm:"not null;default:''"`
 	ReasoningTokens    *int64             `json:"reasoning_tokens"`
 	UsageRecorded      bool               `json:"usage_recorded" gorm:"not null;default:false"`
+	InputRecorded      bool               `json:"input_recorded,omitempty" gorm:"-"`
+	OutputRecorded     bool               `json:"output_recorded,omitempty" gorm:"-"`
 	CacheReadRecorded  bool               `json:"cache_read_recorded" gorm:"not null;default:false"`
 	CacheWriteRecorded bool               `json:"cache_write_recorded" gorm:"not null;default:false"`
 	UsageWarning       string             `json:"usage_warning" gorm:"not null;default:''"`
@@ -264,7 +266,7 @@ type Alert struct {
 	Delivery      string    `json:"delivery"`
 	DeliveryError string    `json:"delivery_error"`
 	Attempts      int       `json:"attempts"`
-	NextRetryAt   time.Time `json:"next_retry_at"`
+	NextRetryAt   time.Time `json:"next_retry_at" gorm:"index"`
 	CreatedAt     time.Time `json:"created_at" gorm:"index"`
 }
 
@@ -308,10 +310,10 @@ type NotificationDelivery struct {
 	ChannelName string     `json:"channel_name"`
 	ChannelType string     `json:"channel_type"`
 	Title       string     `json:"title"`
-	Status      string     `json:"status" gorm:"index"`
+	Status      string     `json:"status" gorm:"index;index:idx_notification_deliveries_status_retry,priority:1"`
 	Error       string     `json:"error"`
 	Attempts    int        `json:"attempts"`
-	NextRetryAt time.Time  `json:"next_retry_at"`
+	NextRetryAt time.Time  `json:"next_retry_at" gorm:"index;index:idx_notification_deliveries_status_retry,priority:2"`
 	SentAt      *time.Time `json:"sent_at"`
 	CreatedAt   time.Time  `json:"created_at" gorm:"index"`
 	UpdatedAt   time.Time  `json:"updated_at"`

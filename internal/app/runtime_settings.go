@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -79,9 +80,47 @@ var notificationKinds = map[string]bool{
 }
 
 func (a *App) runtimeOptions() RuntimeOptions {
+	options := a.loadRuntimeOptions()
+	options.NotificationEvents = slices.Clone(options.NotificationEvents)
+	options.NotificationAccounts = slices.Clone(options.NotificationAccounts)
+	return options
+}
+
+func (a *App) loadRuntimeOptions() RuntimeOptions {
+	a.runtimeOptionsMu.RLock()
+	if a.runtimeOptionsValid {
+		options := a.runtimeOptionsCache
+		a.runtimeOptionsMu.RUnlock()
+		return options
+	}
+	a.runtimeOptionsMu.RUnlock()
+
+	a.runtimeOptionsMu.Lock()
+	defer a.runtimeOptionsMu.Unlock()
+	if a.runtimeOptionsValid {
+		return a.runtimeOptionsCache
+	}
 	var setting Setting
 	if a.DB.First(&setting, 1).Error == nil {
-		return setting.RuntimeOptions
+		a.runtimeOptionsCache = setting.RuntimeOptions
+		a.runtimeOptionsValid = true
+		return a.runtimeOptionsCache
 	}
 	return RuntimeOptions{FirstOutputSeconds: 60, StreamIdleSeconds: 120, RequestTimeoutSeconds: 600, MaxAttempts: 8, MonitorConcurrency: 4, NotificationType: "webhook", SubscriptionLowPercent: 10, SubscriptionExpiryHours: 72, NotificationRetries: 10, ModelSyncHours: 12, GeoIPUpdateDays: 7, GeoIPUpdateTime: "04:00"}
+}
+
+func (a *App) updateRuntimeOptions(write func() error) error {
+	a.runtimeOptionsMu.Lock()
+	defer a.runtimeOptionsMu.Unlock()
+	if err := write(); err != nil {
+		return err
+	}
+	a.runtimeOptionsValid = false
+	return nil
+}
+
+func (a *App) invalidateRuntimeOptions() {
+	a.runtimeOptionsMu.Lock()
+	a.runtimeOptionsValid = false
+	a.runtimeOptionsMu.Unlock()
 }

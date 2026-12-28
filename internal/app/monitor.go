@@ -368,9 +368,16 @@ func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot
 	return collectedRates, nil
 }
 
+func scheduledTimeUpperBound(now time.Time) string {
+	// SQLite accepts offsets through 14:59 and rounds to milliseconds. The
+	// next date keeps the bound valid for both space and T separators.
+	return now.UTC().Add(15*time.Hour+time.Second).AddDate(0, 0, 1).Format(time.DateOnly)
+}
+
 func (a *App) checkDueAccounts(ctx context.Context) {
 	accounts := []Account{}
-	if err := a.DB.Where("enabled = ? AND next_check_at <= ?", true, time.Now()).Order("next_check_at").Limit(8).Find(&accounts).Error; err != nil {
+	now := time.Now()
+	if err := a.DB.Where("enabled = ? AND next_check_at < ? AND julianday(next_check_at) <= julianday(?)", true, scheduledTimeUpperBound(now), now).Order("julianday(next_check_at), id").Limit(8).Find(&accounts).Error; err != nil {
 		slog.Error("读取采集任务失败", "error", err)
 		return
 	}
@@ -534,6 +541,9 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 	})
 	if serializingCollectionAlert {
 		a.notificationMu.Unlock()
+	}
+	if err == nil {
+		a.invalidateGatewayConfig()
 	}
 	if err == nil && len(autoDisabled) > 0 {
 		a.mu.Lock()
@@ -836,6 +846,7 @@ func (a *App) syncChannelModels(parent context.Context, channel Channel) ([]stri
 	if err != nil {
 		return nil, err
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	for _, id := range removedRouteIDs {
 		delete(a.weights, id)

@@ -39,7 +39,7 @@ func TestStreamIdleStopsWithoutReplayingCommittedOutput(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()
 	cookie := loginForTest(t, h)
-	a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"stream_idle_seconds": 1, "first_output_seconds": 5})
+	updateRuntimeSettingForTest(t, a, map[string]any{"stream_idle_seconds": 1, "first_output_seconds": 5})
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -68,7 +68,7 @@ func TestRetryBudgetBoundsAttemptsAndTotalTime(t *testing.T) {
 			if mode == "time" {
 				changes = map[string]any{"request_timeout_seconds": 1, "first_output_seconds": 5}
 			}
-			a.DB.Model(&Setting{}).Where("id=1").Updates(changes)
+			updateRuntimeSettingForTest(t, a, changes)
 			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if mode == "time" {
@@ -94,7 +94,7 @@ func TestFirstOutputGuardIgnoresInitialRoleAndFailsOver(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()
 	cookie := loginForTest(t, h)
-	a.DB.Model(&Setting{}).Where("id=1").Update("first_output_seconds", 1)
+	updateRuntimeSettingForTest(t, a, object{"first_output_seconds": 1})
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"id\":\"start\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")

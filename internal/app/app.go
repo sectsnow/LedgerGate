@@ -29,6 +29,7 @@ type Config struct {
 	DataDir        string
 	AdminPassword  string
 	TrustedProxies []string
+	testMode       bool
 }
 
 type channelState struct {
@@ -39,30 +40,37 @@ type channelState struct {
 }
 
 type App struct {
-	DB             *gorm.DB
-	client         *http.Client
-	proxyMu        sync.Mutex
-	proxyClient    *http.Client
-	proxyIdentity  string
-	aead           cipher.AEAD
-	authMu         sync.RWMutex
-	passwordHash   []byte
-	dataDir        string
-	trustedProxies []string
-	adminPassword  string
-	envPassword    bool
-	runtimeMu      sync.RWMutex
-	backupMu       sync.Mutex
-	restoreMu      sync.Mutex
-	priceSyncMu    sync.Mutex
-	modelSyncMu    sync.Mutex
-	geoIPMu        sync.Mutex
-	keyTrafficMu   sync.Mutex
-	keyTraffic     map[uint]*keyTraffic
-	accountingMu   sync.Mutex
-	accountingRAM  map[string]accountingSnapshot
-	notificationMu sync.Mutex
-	mu             sync.Mutex
+	DB                  *gorm.DB
+	gatewayConfigMu     sync.RWMutex
+	gatewayConfig       *gatewayConfigCache
+	client              *http.Client
+	proxyMu             sync.Mutex
+	proxyClient         *http.Client
+	proxyIdentity       string
+	aead                cipher.AEAD
+	authMu              sync.RWMutex
+	passwordHash        []byte
+	dataDir             string
+	trustedProxies      []string
+	adminPassword       string
+	envPassword         bool
+	runtimeMu           sync.RWMutex
+	runtimeOptionsMu    sync.RWMutex
+	runtimeOptionsCache RuntimeOptions
+	runtimeOptionsValid bool
+	summaryMu           sync.Mutex
+	summaryCount        int64
+	backupMu            sync.Mutex
+	restoreMu           sync.Mutex
+	priceSyncMu         sync.Mutex
+	modelSyncMu         sync.Mutex
+	geoIPMu             sync.Mutex
+	keyTrafficMu        sync.Mutex
+	keyTraffic          map[uint]*keyTraffic
+	accountingMu        sync.Mutex
+	accountingRAM       map[string]accountingSnapshot
+	notificationMu      sync.Mutex
+	mu                  sync.Mutex
 	// shortcut: 轮询和冷却状态保存在当前进程，部署多实例时改用共享状态。
 	weights              map[uint]int
 	health               map[uint]channelState
@@ -138,6 +146,11 @@ func open(config Config) (*App, error) {
 	if err = db.Exec("PRAGMA foreign_keys=ON").Error; err != nil {
 		return nil, err
 	}
+	if config.testMode {
+		if err = db.Exec("PRAGMA synchronous=OFF").Error; err != nil {
+			return nil, err
+		}
+	}
 	if errors.Is(databaseErr, os.ErrNotExist) {
 		if err = db.Exec("PRAGMA auto_vacuum=INCREMENTAL").Error; err != nil {
 			return nil, err
@@ -176,14 +189,23 @@ func open(config Config) (*App, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.MaxIdleConnsPerHost = 20
-	app := &App{DB: db, aead: aead, passwordHash: hash, dataDir: config.DataDir, trustedProxies: config.TrustedProxies, adminPassword: password, envPassword: config.AdminPassword != "",
+	app := &App{DB: db, gatewayConfig: newGatewayConfigCache(), aead: aead, passwordHash: hash, dataDir: config.DataDir, trustedProxies: config.TrustedProxies, adminPassword: password, envPassword: config.AdminPassword != "",
 		nextRequestID: uint(time.Now().UnixMicro()),
 		client:        &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		weights:       map[uint]int{}, health: map[uint]channelState{}, monitoring: map[uint]bool{}, loginAttempts: map[string][]time.Time{}}
+	if err := app.registerGatewayConfigInvalidation(); err != nil {
+		return nil, err
+	}
 	if err := app.migrateNotifications(); err != nil {
 		return nil, err
 	}
 	if err := app.migrateRequestHistory(); err != nil {
+		return nil, err
+	}
+	if err := migrateRequestSummaryMetadata(db); err != nil {
+		return nil, err
+	}
+	if err := db.Model(&RequestSummary{}).Count(&app.summaryCount).Error; err != nil {
 		return nil, err
 	}
 	var lastSummaryID uint

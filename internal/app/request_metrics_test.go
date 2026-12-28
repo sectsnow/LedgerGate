@@ -72,6 +72,128 @@ func TestRequestMetricsUsagePresenceAndOutputDetection(t *testing.T) {
 	}
 }
 
+func TestGatewayIncompleteTokenUsageIsUnknown(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100}}`)
+	}))
+	defer server.Close()
+	token := createGroup(t, h, cookie, []Channel{createChannel(t, h, cookie, "usage", server.URL, "openai")}, "priority")
+	response := call(h, "POST", "/v1/chat/completions", `{"model":"my-model","messages":[{"role":"user","content":"hello"}]}`, token)
+	log := latestRequestForTest(t, a)
+	if response.Code != 200 || log.InputTokens != 100 || log.UsageWarning == "" || log.CostStatus != "unknown" || log.CostMicros != 0 {
+		t.Fatalf("partial usage incorrectly charged: %+v", log)
+	}
+	var ledger KeyUsageDay
+	if err := a.DB.First(&ledger).Error; err != nil || ledger.UnknownCosts != 1 || ledger.CostMicros != 0 {
+		t.Fatalf("incorrect ledger: %+v, %v", ledger, err)
+	}
+}
+
+func TestGatewayInterruptedStreamKeepsIncompleteUsageWarning(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}],\"usage\":{\"prompt_tokens\":30}}\n\n")
+		w.(http.Flusher).Flush()
+	}))
+	defer upstream.Close()
+	channel := createChannel(t, h, cookie, "interrupted usage", upstream.URL, "openai")
+	token := createGroup(t, h, cookie, []Channel{channel}, "priority")
+	response := call(h, "POST", "/v1/chat/completions", `{"model":"my-model","stream":true,"messages":[{"role":"user","content":"hello"}]}`, token)
+	log := latestRequestForTest(t, a)
+	if response.Code != 200 || log.InputTokens != 30 || log.UsageWarning == "" || log.CostStatus != "unknown" || log.CostMicros != 0 || log.State != "failed" {
+		t.Fatalf("interrupted partial usage was not preserved as incomplete: status=%d log=%+v body=%s", response.Code, log, response.Body.String())
+	}
+	var summary RequestSummary
+	if err := a.DB.First(&summary, log.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Request RequestLog `json:"request"`
+		Detail  struct {
+			Attempts []requestAttempt `json:"attempts"`
+		} `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(summary.Data), &stored); err != nil || stored.Request.UsageWarning == "" || len(stored.Detail.Attempts) != 1 {
+		t.Fatalf("summary lost incomplete usage or attempt: %s (%v)", summary.Data, err)
+	}
+	var attempt RequestAttemptHour
+	if err := a.DB.First(&attempt, "channel_id = ?", channel.ID).Error; err != nil || attempt.Attempts != 1 || attempt.InputTokens != 0 || attempt.KnownCosts != 0 {
+		t.Fatalf("incomplete usage was attributed as complete attempt metrics: %+v %v", attempt, err)
+	}
+}
+
+func TestRequestCostUsageCompleteness(t *testing.T) {
+	a := &App{}
+	var log RequestLog
+	group := Group{PriceMode: "manual", InputPriceMicros: 2_000_000, OutputPriceMicros: 8_000_000}
+	var usage completion
+	usage.applyUsage(object{"usage": object{"output_tokens": 0}}, "responses")
+	a.recordRequestCost(&log, usage, group, Route{}, Channel{}, requestRate{})
+	if log.CostStatus != "unknown" || log.UsageWarning == "" {
+		t.Fatal("missing input was treated as zero")
+	}
+	fixed := &modelPricing{Mode: "request", UnitPrice: intPointer(123), ChannelIdentity: pricingIdentity(Channel{})}
+	a.recordRequestCost(&log, usage, Group{PriceMode: "auto"}, Route{Pricing: fixed}, Channel{}, requestRate{})
+	if log.CostMicros != 123 || log.CostStatus != "estimated" {
+		t.Fatal("partial usage prevented fixed per-request billing")
+	}
+	usage.applyUsage(object{"usage": object{"input_tokens": 100}}, "responses")
+	a.recordRequestCost(&log, usage, group, Route{}, Channel{}, requestRate{})
+	if log.UsageWarning != "" || log.CostStatus != "estimated" || log.CostMicros != 200 {
+		t.Fatalf("split usage or explicit zero output rejected: %+v", log)
+	}
+}
+
+func TestRequestCostRejectsChangedUpstreamGroup(t *testing.T) {
+	a := &App{}
+	factor := 0.5
+	price := &modelPricing{Mode: "token", MultiplierIncluded: true, AppliedMultiplier: &factor, RateGroupID: "old", ChannelIdentity: pricingIdentity(Channel{}), priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(8_000_000)}}
+	result := completion{Input: 10, Output: 5, UsageSeen: true, InputSeen: true, OutputSeen: true}
+	var log RequestLog
+	a.recordRequestCost(&log, result, Group{PriceMode: "auto"}, Route{Pricing: price}, Channel{}, requestRate{Multiplier: &factor, GroupID: "new"})
+	if log.CostStatus != "unknown" || log.CostMicros != 0 || !strings.Contains(log.CostWarning, "上游分组") {
+		t.Fatalf("changed upstream group used stale price: %+v", log)
+	}
+}
+
+func TestRequestCostRejectsMissingRateGroupEvenWithCustomMultiplier(t *testing.T) {
+	a := &App{}
+	factor := 0.1
+	channel := Channel{CustomMultiplier: &factor}
+	price := &modelPricing{Mode: "token", MultiplierIncluded: true, AppliedMultiplier: &factor, RateGroupID: "7", ChannelIdentity: pricingIdentity(channel), priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(8_000_000)}}
+	for _, groupID := range []string{"", "8"} {
+		var log RequestLog
+		rate := requestRate{Multiplier: &factor, GroupID: groupID}
+		a.recordRequestCost(&log, completion{Input: 100, Output: 20, UsageSeen: true, InputSeen: true, OutputSeen: true}, Group{PriceMode: "auto"}, Route{Pricing: price}, channel, rate)
+		if log.CostStatus != "unknown" || log.CostMicros != 0 || !strings.Contains(log.CostWarning, "上游分组") {
+			t.Fatalf("missing or changed group %q used baked site price: %+v", groupID, log)
+		}
+	}
+}
+
+func TestOrdinaryRateGroupNameMayContainIndependentRateWords(t *testing.T) {
+	factor := 0.1
+	channel := Channel{CustomMultiplier: &factor}
+	price := &modelPricing{Mode: "token", MultiplierIncluded: true, AppliedMultiplier: &factor, RateGroupID: "7", Note: "普通组名：使用图片独立倍率（并非独立费率）", ChannelIdentity: pricingIdentity(channel), priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(8_000_000)}}
+	if price.hasIndependentRate() {
+		t.Fatal("ordinary upstream group label was treated as an independent image or video rate")
+	}
+	price.Note = "A；使用图片独立倍率；B · 已应用 0.1× 倍率"
+	if price.hasIndependentRate() {
+		t.Fatal("a group name containing a legacy note bypassed the rate check")
+	}
+	legacy := &modelPricing{Mode: "image", Note: "普通组 · 已应用 1× 倍率；使用图片独立倍率"}
+	if !legacy.hasIndependentRate() {
+		t.Fatal("legacy independent image price was not recognized")
+	}
+}
+
 func TestRequestMetricsCostSnapshotAndMultiplier(t *testing.T) {
 	a := testApp(t)
 	accountID := uint(1)
@@ -79,7 +201,7 @@ func TestRequestMetricsCostSnapshotAndMultiplier(t *testing.T) {
 	price := &modelPricing{Mode: "token", Source: "reference", Reference: true, ChannelIdentity: pricingIdentity(channel), priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(8_000_000), CacheRead: intPointer(500_000), CacheWrite: intPointer(3_000_000)}}
 	group := Group{PriceMode: "auto"}
 	route := Route{Pricing: price}
-	result := completion{Input: 100, Output: 20, CacheRead: 40, CacheWrite: 10, UsageSeen: true, usageDetails: usageDetails{CacheReadSeen: true, CacheWriteSeen: true}}
+	result := completion{Input: 100, Output: 20, CacheRead: 40, CacheWrite: 10, UsageSeen: true, InputSeen: true, OutputSeen: true, usageDetails: usageDetails{CacheReadSeen: true, CacheWriteSeen: true}}
 	factor := 0.1
 	rate := requestRate{Linked: true, Multiplier: &factor, Group: "Pro"}
 	var log RequestLog

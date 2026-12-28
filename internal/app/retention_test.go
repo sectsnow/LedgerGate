@@ -99,6 +99,34 @@ func TestRetentionSummaryDeletionRollsBack(t *testing.T) {
 	}
 }
 
+func TestRetentionKeepsFutureSessionsAndResponsesRoutesAcrossOffsets(t *testing.T) {
+	a := testApp(t)
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	rows := []struct {
+		digest  string
+		expires time.Time
+	}{{"future-lexically-earlier", now.Add(time.Hour).In(time.FixedZone("west", -12*60*60))}, {"expired-lexically-later", now.Add(-time.Hour).In(time.FixedZone("east", 14*60*60))}}
+	for index, row := range rows {
+		if err := a.DB.Create(&Session{Digest: row.digest, ExpiresAt: row.expires}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := a.DB.Create(&responsesRoute{KeyID: uint(index + 1), Model: "model", Kind: "response", TokenHash: row.digest, ChannelID: 1, ExpiresAt: row.expires}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.cleanupHistory(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	var sessions []Session
+	if err := a.DB.Find(&sessions).Error; err != nil || len(sessions) != 1 || sessions[0].Digest != rows[0].digest {
+		t.Fatalf("session expiry ignored actual instant: %+v err=%v", sessions, err)
+	}
+	var routes []responsesRoute
+	if err := a.DB.Find(&routes).Error; err != nil || len(routes) != 1 || routes[0].TokenHash != rows[0].digest {
+		t.Fatalf("Responses route expiry ignored actual instant: %+v err=%v", routes, err)
+	}
+}
+
 func TestRetentionSettingsValidationAndLegacyClient(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()

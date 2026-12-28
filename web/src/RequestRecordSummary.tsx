@@ -153,6 +153,7 @@ export default function RequestRecordSummary({ revision, range, onRangeChange }:
         </label>
       </form>
       {error && <p className="form-error request-summary-error" role="alert">汇总加载失败：{error}</p>}
+      {stats?.data_warning && <p className="field-hint request-summary-error" role="status">{stats.data_warning}</p>}
       <div className="request-summary-charts">
         <DistributionCard title="模型分布" dimension="模型" items={stats?.models ?? []} loading={loading} />
         <DistributionCard title="渠道分布" dimension="渠道" items={stats?.channels ?? []} loading={loading} />

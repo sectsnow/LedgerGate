@@ -148,8 +148,8 @@ func (result *completion) applyGeminiUsage(body object) {
 	if usage["promptTokenCount"] != nil {
 		mapped["input_tokens"] = usageCount(usage["promptTokenCount"]) + usageCount(usage["toolUsePromptTokenCount"])
 	}
-	// Gemini 的候选输出不包含思考 Token；工具提示另计入输入。
-	if usage["candidatesTokenCount"] != nil || usage["thoughtsTokenCount"] != nil || usage["totalTokenCount"] != nil {
+	// 思考 Token 计入输出，但单凭思考数或总数无法确定候选输出。
+	if usage["candidatesTokenCount"] != nil {
 		mapped["output_tokens"] = usageCount(usage["candidatesTokenCount"]) + usageCount(usage["thoughtsTokenCount"])
 	}
 	if value, exists := usage["cachedContentTokenCount"]; exists {
@@ -159,8 +159,12 @@ func (result *completion) applyGeminiUsage(body object) {
 		mapped["output_tokens_details"] = object{"reasoning_tokens": value}
 	}
 	result.applyUsage(object{"usage": mapped}, "responses")
-	if total, exists := obj(body["usageMetadata"])["totalTokenCount"]; exists && result.InputSeen && result.OutputSeen && usageCount(total) != result.Input+result.Output {
-		result.UsageWarning = "上游 Token 总量与分项不一致，无法核算费用"
+	const mismatch = "上游 Token 总量与分项不一致，无法核算费用"
+	if result.UsageWarning == mismatch {
+		result.UsageWarning = ""
+	}
+	if result.UsageWarning == "" && result.InputSeen && result.OutputSeen && usage["totalTokenCount"] != nil && usageCount(usage["totalTokenCount"]) != result.Input+result.Output {
+		result.UsageWarning = mismatch
 	}
 }
 

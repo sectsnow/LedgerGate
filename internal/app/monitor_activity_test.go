@@ -49,9 +49,7 @@ func TestRateChangeDetails(t *testing.T) {
 
 func TestMonitorActivityRecordsEventsDuringNotificationCooldown(t *testing.T) {
 	a := testApp(t)
-	if err := a.DB.Model(&Setting{}).Where("id = ?", 1).Update("rate_change_percent", 5).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"rate_change_percent": 5})
 	channels := []NotificationChannel{
 		{Name: "倍率", Type: "webhook", Enabled: true, Events: []string{"rates_changed"}, Retries: 10},
 		{Name: "公告", Type: "webhook", Enabled: true, Events: []string{"announcement"}, Retries: 10},

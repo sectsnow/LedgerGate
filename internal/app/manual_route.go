@@ -46,5 +46,6 @@ func (a *App) selectGroupRoute(c *gin.Context) {
 		}
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.JSON(200, gin.H{"active_route_id": group.ActiveRouteID})
 }

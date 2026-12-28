@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { ChevronRight, LoaderCircle } from "lucide-react";
+import { ChannelSelection } from "./ChannelBatch";
 import ChannelModelSync from "./ChannelModelSync";
 import {
   api,
@@ -9,6 +10,8 @@ import {
   type ChannelRow,
   type ModelGenerationResult,
 } from "./api";
+import { groupChannelsByAccount } from "./generateModelChannels";
+import { toggleSelectedIDs } from "./channelSelection";
 
 export default function GenerateModels({
   channels,
@@ -24,17 +27,16 @@ export default function GenerateModels({
   generated: (result: ModelGenerationResult) => Promise<void>;
 }) {
   const available = channels.filter(channelEnabled);
-  const [selected, setSelected] = useState(
-    available.map((row) => row.channel.id),
-  );
+  const availableIDs = available.map(({ channel }) => channel.id);
+  const [selected, setSelected] = useState(availableIDs);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState<Channel[] | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<ModelGenerationResult | null>(null);
-  const allSelected =
-    available.length > 0 &&
-    available.every((row) => selected.includes(row.channel.id));
-  const canGenerate = !busy && selected.length > 0 && selected.length <= 100;
+  const groups = groupChannelsByAccount(channels, accounts);
+  const availableIDSet = new Set(availableIDs);
+  const selectedIDs = selected.filter((id) => availableIDSet.has(id));
+  const canGenerate = !busy && selectedIDs.length > 0 && selectedIDs.length <= 100;
 
   if (syncing) {
     return <ChannelModelSync channels={syncing} busy={busy} setBusy={setBusy} close={() => setSyncing(null)} saved={synced} />;
@@ -44,6 +46,7 @@ export default function GenerateModels({
     <form
       onSubmit={async (event) => {
         event.preventDefault();
+        if (!canGenerate) return;
         setBusy(true);
         setError("");
         setResult(null);
@@ -52,7 +55,7 @@ export default function GenerateModels({
             "/groups/generate",
             "POST",
             {
-              channel_ids: selected,
+              channel_ids: selectedIDs,
               use_saved_models: true,
             },
           );
@@ -71,50 +74,74 @@ export default function GenerateModels({
       </p>
       <div className="list-toolbar">
         <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={allSelected}
-            disabled={busy || !available.length}
-            onChange={(event) => {
-              setSelected(
-                event.target.checked
-                  ? available.map((row) => row.channel.id)
-                  : [],
-              );
-            }}
+          <ChannelSelection
+            label="全选可用渠道"
+            selected={selectedIDs.length}
+            total={available.length}
+            disabled={busy}
+            toggle={(checked) => setSelected(checked ? availableIDs : [])}
           />
           全选可用渠道
         </label>
         <span>
-          已选 {selected.length} / {available.length}
+          已选 {selectedIDs.length} / {available.length} 个可用渠道
         </span>
       </div>
       <div className="generate-channel-list">
-        {channels.map(row => {
-          const channel = row.channel;
-          const account = accounts.find(
-            (row) => row.account.id === channel.account_id,
-          )?.account;
-          const name = `${account?.name || "直连供应商"} / ${channel.name}`;
+        {groups.map((group) => {
+          const selectable = group.rows.filter(channelEnabled);
+          const groupSelected = selectable.filter(({ channel }) => selectedIDs.includes(channel.id)).length;
           return (
-            <label className="checkbox generate-channel-row" key={channel.id}>
-              <input
-                type="checkbox"
-                checked={selected.includes(channel.id)}
-                disabled={busy || !channelEnabled(row)}
-                onChange={(event) => {
-                  setSelected((previous) =>
-                    event.target.checked
-                      ? [...previous, channel.id]
-                      : previous.filter((id) => id !== channel.id),
+            <details className="generate-channel-group" key={group.key}>
+              <summary className="generate-channel-group-summary">
+                <strong>
+                  <ChevronRight size={16} className="channel-group-chevron" aria-hidden="true" />
+                  {group.name}
+                </strong>
+                <span>已选 {groupSelected} / {selectable.length} 个可用渠道</span>
+              </summary>
+              <div className="generate-channel-group-selection">
+                <label className="checkbox">
+                  <ChannelSelection
+                    label={`选择${group.name}的全部可用渠道`}
+                    selected={groupSelected}
+                    total={selectable.length}
+                    disabled={busy}
+                    toggle={(checked) => setSelected((previous) => toggleSelectedIDs(
+                      previous,
+                      selectable.map(({ channel }) => channel.id),
+                      checked,
+                    ))}
+                  />
+                  全选本组可用渠道
+                </label>
+              </div>
+              <div className="generate-channel-group-rows">
+                {group.rows.map((row) => {
+                  const channel = row.channel;
+                  return (
+                    <label className="checkbox generate-channel-row" key={channel.id}>
+                      <input
+                        type="checkbox"
+                        checked={selectedIDs.includes(channel.id)}
+                        disabled={busy || !channelEnabled(row)}
+                        onChange={(event) => setSelected((previous) => toggleSelectedIDs(
+                          previous,
+                          [channel.id],
+                          event.target.checked,
+                        ))}
+                      />
+                      <span>
+                        <strong>{channel.name}</strong>
+                        <small>{channel.base_url}</small>
+                        {row.monitoring_paused && <small>账户监控已停止，关联渠道暂停</small>}
+                        {!row.monitoring_paused && !channel.enabled && <small>已停用</small>}
+                      </span>
+                    </label>
                   );
-                }}
-              />
-              <span>
-                <strong>{name}</strong>
-                <small>{row.monitoring_paused ? "账户监控已停止，关联渠道暂停" : channel.enabled ? channel.base_url : "已停用"}</small>
-              </span>
-            </label>
+                })}
+              </div>
+            </details>
           );
         })}
         {channels.length === 0 && (
@@ -154,7 +181,7 @@ export default function GenerateModels({
           type="button"
           className="secondary"
           disabled={!canGenerate}
-          onClick={() => setSyncing(available.filter(({ channel }) => selected.includes(channel.id)).map(({ channel }) => channel))}
+          onClick={() => setSyncing(available.filter(({ channel }) => selectedIDs.includes(channel.id)).map(({ channel }) => channel))}
         >
           生成前同步模型
         </button>
@@ -167,7 +194,7 @@ export default function GenerateModels({
           {busy ? "正在生成" : "生成模型路由"}
         </button>
       </div>
-      {selected.length > 100 && (
+      {selectedIDs.length > 100 && (
         <p className="form-error">每次最多选择 100 条渠道。</p>
       )}
     </form>

@@ -93,9 +93,7 @@ func TestGatewayWaitsForMemberRecoveryWithinBudget(t *testing.T) {
 			if mode == "attempt_limit" {
 				maxAttempts = 2
 			}
-			if err := a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"request_timeout_seconds": total, "max_attempts": maxAttempts}).Error; err != nil {
-				t.Fatal(err)
-			}
+			updateRuntimeSettingForTest(t, a, map[string]any{"request_timeout_seconds": total, "max_attempts": maxAttempts})
 			until := time.Now().Add(250 * time.Millisecond)
 			if mode == "cancel" || mode == "time_limit" || mode == "disabled" || mode == "deleted" || mode == "reconfigured" {
 				until = time.Now().Add(10 * time.Second)

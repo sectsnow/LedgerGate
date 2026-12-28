@@ -104,7 +104,9 @@ func (a *App) saveGeoIPSchedule(c *gin.Context) {
 		fail(c, 400, err.Error())
 		return
 	}
-	if a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"geo_ip_update_days": *input.Days, "geo_ip_update_time": input.Time}).Error != nil {
+	if err := a.updateRuntimeOptions(func() error {
+		return a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"geo_ip_update_days": *input.Days, "geo_ip_update_time": input.Time}).Error
+	}); err != nil {
 		fail(c, 500, "保存 GeoIP 更新计划失败")
 		return
 	}

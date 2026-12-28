@@ -120,9 +120,7 @@ func TestWidgetPeriodTotalsAndRankings(t *testing.T) {
 	if err := a.DB.Create(&hours).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DB.Model(&Setting{}).Where("id = ?", 1).Update("request_summary_retention_days", 7).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"request_summary_retention_days": 7})
 	read := func(query string) widgetPeriod {
 		t.Helper()
 		response := call(h, "GET", "/api/widget/overview"+query, "", credential.Token)

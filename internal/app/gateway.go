@@ -41,10 +41,12 @@ func availableChannels(db *gorm.DB) (map[uint]Channel, error) {
 
 func loadEnabledChannels(db *gorm.DB) ([]Channel, error) {
 	channels := []Channel{}
-	err := enabledChannels(db).Select("id", "name", "account_id", "upstream_key_id", "api_key", "base_url", "protocol", "protocols", "use_proxy", "timeout_seconds", "cooldown_seconds").
-		Preload("Account", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id", "name", "rates", "status", "warnings", "currency", "checked_at", "interval_seconds", "block_empty", "balance")
-		}).Find(&channels).Error
+	accountFields := db.Session(&gorm.Session{NewDB: true}).
+		Select("id", "name", "rates", "status", "warnings", "currency", "checked_at", "interval_seconds", "block_empty", "balance")
+	err := enabledChannels(db).Select("channels.id", "channels.name", "channels.account_id", "channels.upstream_key_id",
+		"channels.custom_multiplier", "channels.api_key", "channels.base_url", "channels.protocol", "channels.protocols",
+		"channels.use_proxy", "channels.timeout_seconds", "channels.cooldown_seconds").
+		Joins("Account", accountFields).Find(&channels).Error
 	return channels, err
 }
 
@@ -226,7 +228,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	defer func() {
 		log.RetryAt = nil
 		timings.apply(&log)
-		a.finishRequestTrace(trace, &log)
+		a.finishRequestTraceWithOptions(trace, &log, &options)
 		if successGroup.ID != 0 {
 			a.noteGatewaySuccess(successGroup, successItem, channelRecovered)
 		}
@@ -289,7 +291,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 	}
 	var group Group
 	db := a.DB.WithContext(requestCtx)
-	if err := db.Preload("Routes").Where("name = ?", log.Model).First(&group).Error; err != nil {
+	if group, err = a.gatewayGroupByName(db, log.Model); err != nil {
 		log.Status, log.Error = 503, "读取模型路由失败"
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Status, log.Error = 404, "模型路由不存在"
@@ -373,7 +375,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		if reloadGroup {
 			groupID := group.ID
 			group = Group{}
-			if err := db.Preload("Routes").First(&group, groupID).Error; err != nil {
+			if group, err = a.gatewayGroupByID(db, groupID); err != nil {
 				if c.Request.Context().Err() != nil {
 					log.Status, log.Error = 499, "客户端已断开"
 					return
@@ -391,7 +393,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			}
 		}
 		reloadGroup = true
-		candidates, err = loadGroupCandidates(db, group)
+		candidates, err = a.gatewayGroupCandidates(db, group)
 		if err != nil {
 			if requestCtx.Err() != nil {
 				continue
@@ -445,7 +447,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 				break
 			}
 			trace.waitForRoute(&log, "成员暂不可用，等待冷却或恢复探测结束", until)
-			// 短间隔重读配置，让停用、改路由及其他请求的恢复结果及时生效。
+			// 短间隔重新筛选成员，让配置变化和其他请求的恢复结果及时生效。
 			timer := time.NewTimer(min(max(time.Until(until), 0), time.Second))
 			select {
 			case <-requestCtx.Done():
@@ -473,7 +475,11 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		// 前一次上游等待期间可能停用了渠道或暂停了账户，故障切换前重新核对状态。
 		var current Channel
 		if err := enabledChannels(db).Select("id").First(&current, item.Channel.ID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) || requestCtx.Err() != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				a.invalidateGatewayConfig()
+				continue
+			}
+			if requestCtx.Err() != nil {
 				continue
 			}
 			log.Status, log.Error = 503, "复核渠道启用状态失败"
@@ -617,7 +623,9 @@ func (a *App) forward(c *gin.Context, protocol string) {
 			if diagnostic.Kind != "" {
 				log.Error += "：" + diagnostic.label()
 			}
-			if result.InputSeen && result.OutputSeen {
+			result.checkUsageCompleteness()
+			result.recordLogUsage(&log)
+			if result.InputSeen && result.OutputSeen && result.UsageWarning == "" {
 				a.recordRequestCost(&log, result, group, item.Route, item.Channel, rate)
 			}
 			trace.attemptMetrics(log, time.Time{}, diagnostic)
@@ -687,6 +695,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		if err == nil || result.InputSeen && result.OutputSeen {
 			a.recordRequestCost(&log, result, group, item.Route, item.Channel, rate)
 		} else {
+			result.checkUsageCompleteness()
 			result.recordLogUsage(&log)
 		}
 		trace.attemptMetrics(log, timings.First, diagnostic)
@@ -847,6 +856,22 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			trace.mu.Unlock()
 			trace.usage(result)
 		}
+		if from == "openai" && to == "openai" && !includeUsage {
+			mapped := obj(inspection.Value)
+			if len(array(mapped["choices"])) == 0 && mapped["usage"] != nil {
+				pureUsage := true
+				for key := range mapped {
+					if key != "id" && key != "object" && key != "created" && key != "model" && key != "choices" && key != "usage" && key != "system_fingerprint" {
+						pureUsage = false
+						break
+					}
+				}
+				if pureUsage {
+					continue
+				}
+			}
+			delete(mapped, "usage")
+		}
 		output := inspection.HasOutput
 		if from == to {
 			output = inspection.StartsOutput
@@ -894,9 +919,6 @@ func (a *App) pipeStream(c *gin.Context, resp *http.Response, from, to, model st
 			pending = nil
 			if event.Data != "[DONE]" {
 				mapped := obj(inspection.Value)
-				if to == "openai" && !includeUsage && len(array(mapped["choices"])) == 0 && mapped["usage"] != nil {
-					continue
-				}
 				for _, target := range []object{mapped, obj(mapped["message"]), obj(mapped["response"])} {
 					if _, ok := target["model"]; ok {
 						target["model"] = model

@@ -187,6 +187,7 @@ func (a *App) generateModelGroups(c *gin.Context) {
 		fail(c, 409, err.Error())
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	if result.AddedRoutes > 0 {
 		clear(a.weights)

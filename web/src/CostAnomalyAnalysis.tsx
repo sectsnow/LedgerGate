@@ -31,6 +31,7 @@ export default function CostAnomalyAnalysis({ revision }: { revision: object }) 
   return <section className="panel cost-anomaly-analysis">
     <div className="panel-heading"><div><h2>费用异常与渠道质量</h2><p>近 {report?.coverage_days ?? 7} 天摘要样本 · {report?.sampled_requests ?? 0} 条</p></div></div>
     {error ? <p className="form-error" role="alert">{error}</p> : !report ? <p role="status">正在读取费用与渠道摘要…</p> : <>
+      {report.data_warning && <p className="field-hint" role="status">{report.data_warning}</p>}
       <div className="balance-period" role="group" aria-label="费用异常分组">
         {Object.keys(labels).map(key => <button key={key} aria-pressed={dimension === key} onClick={() => setDimension(key)}>{labels[key]}</button>)}
       </div>

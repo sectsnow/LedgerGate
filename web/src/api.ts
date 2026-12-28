@@ -252,6 +252,8 @@ export type RequestLog = {
   reasoning_effort: string;
   reasoning_tokens: number | null;
   usage_recorded: boolean;
+  input_recorded?: boolean;
+  output_recorded?: boolean;
   cache_read_recorded: boolean;
   cache_write_recorded: boolean;
   usage_warning: string;
@@ -284,8 +286,10 @@ export type RequestLog = {
   incomplete_reason?: string;
   summary_only?: boolean;
 };
-export type RequestListResult = { items: RequestLog[]; total: number; active: number };
+export type RequestListResult = { data_warning?: string; items: RequestLog[]; total: number; active: number; options?: RequestFilterOptions; oldest_id?: number };
+export type RequestFilterOptions = { data_warning?: string; search: string[]; keys: string[]; models: string[]; channels: string[] };
 export type RequestRecordStats = {
+  data_warning?: string;
   start: number;
   step: number;
   buckets: number;

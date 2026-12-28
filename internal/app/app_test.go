@@ -24,7 +24,7 @@ import (
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	a, err := Open(Config{DataDir: t.TempDir(), AdminPassword: "test-password-12345"})
+	a, err := Open(Config{DataDir: t.TempDir(), AdminPassword: "test-password-12345", testMode: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +34,14 @@ func testApp(t *testing.T) *App {
 		}
 	})
 	return a
+}
+
+func updateRuntimeSettingForTest(t *testing.T, a *App, updates any) {
+	t.Helper()
+	if err := a.DB.Model(&Setting{}).Where("id = ?", 1).Updates(updates).Error; err != nil {
+		t.Fatal(err)
+	}
+	a.invalidateRuntimeOptions()
 }
 
 func call(handler http.Handler, method, path, body, auth string) *httptest.ResponseRecorder {
@@ -334,7 +342,7 @@ func TestProtocolConversionMatrix(t *testing.T) {
 						t.Fatalf("lost %s: %s", want, text)
 					}
 				}
-				result := completion{ID: "r1", Text: "你好", Tools: []toolCall{{"call_1", "weather", `{"city":"北京"}`}}, Input: 12, Output: 7, Finish: "tool_calls"}
+				result := completion{ID: "r1", Text: "你好", Tools: []toolCall{{"call_1", "weather", `{"city":"北京"}`}}, Input: 12, Output: 7, InputSeen: true, OutputSeen: true, UsageSeen: true, Finish: "tool_calls"}
 				response, err := completionBody(result, from, "m")
 				if err != nil {
 					t.Fatal(err)

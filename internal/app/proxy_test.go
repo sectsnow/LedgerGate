@@ -23,9 +23,7 @@ import (
 
 func setTestProxy(t *testing.T, a *App, address string) {
 	t.Helper()
-	if err := a.DB.Model(&Setting{}).Where("id = 1").Updates(map[string]any{"proxy_enabled": true, "proxy_url": a.seal(address)}).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, map[string]any{"proxy_enabled": true, "proxy_url": a.seal(address)})
 }
 
 func TestProxySettingsValidationAndSecrets(t *testing.T) {
@@ -220,9 +218,7 @@ func TestProxySelectionFailureAndClientRotation(t *testing.T) {
 		t.Fatal("direct object did not bypass global proxy")
 	}
 	resp.Body.Close()
-	if err := a.DB.Model(&Setting{}).Where("id = 1").Update("proxy_enabled", false).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"proxy_enabled": false})
 	resp, err = a.doRequest(req, true)
 	if err != nil {
 		t.Fatal("global off did not select direct transport")

@@ -107,6 +107,8 @@ func (a *App) discoverModels(parent context.Context) (resultErr error) {
 					return tx.Model(&current).Updates(updates).Error
 				}); err != nil {
 					failed.Add(1)
+				} else {
+					a.invalidateGatewayConfig()
 				}
 			}
 		})

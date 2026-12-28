@@ -91,9 +91,7 @@ func TestChannelSwitchBlocksAndRestoresForwarding(t *testing.T) {
 
 func TestFailoverSkipsChannelDisabledDuringRequest(t *testing.T) {
 	a := testApp(t)
-	if err := a.DB.Model(&Setting{}).Where("id=1").Update("request_timeout_seconds", 2).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"request_timeout_seconds": 2})
 	h := a.Router()
 	cookie := loginForTest(t, h)
 	entered, release := make(chan struct{}), make(chan struct{})

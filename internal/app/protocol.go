@@ -682,6 +682,8 @@ type toolCall struct {
 }
 type completion struct {
 	usageDetails
+	responseParts    map[[2]int64]*strings.Builder
+	responseTools    map[int]*responseToolState
 	geminiUsage      object
 	geminiCandidates map[int64]geminiCandidateState
 	geminiBlocked    bool

@@ -155,12 +155,16 @@ func (a *App) saveProxy(c *gin.Context) {
 	if address != nil {
 		cipher = a.seal(address.String())
 	}
-	result := a.DB.Model(&Setting{}).Where("id = 1 AND proxy_url = ? AND proxy_enabled = ?", setting.ProxyURL, setting.ProxyEnabled).Updates(map[string]any{"proxy_enabled": input.Enabled, "proxy_url": cipher})
-	if result.Error != nil {
+	var rowsAffected int64
+	if err := a.updateRuntimeOptions(func() error {
+		result := a.DB.Model(&Setting{}).Where("id = 1 AND proxy_url = ? AND proxy_enabled = ?", setting.ProxyURL, setting.ProxyEnabled).Updates(map[string]any{"proxy_enabled": input.Enabled, "proxy_url": cipher})
+		rowsAffected = result.RowsAffected
+		return result.Error
+	}); err != nil {
 		fail(c, 500, "保存代理设置失败")
 		return
 	}
-	if result.RowsAffected == 0 {
+	if rowsAffected == 0 {
 		fail(c, 409, "代理设置已更新，请重新加载后重试")
 		return
 	}

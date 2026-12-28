@@ -112,6 +112,7 @@ func (a *App) previewChannelModels(c *gin.Context) {
 		fail(c, 500, "保存模型发现结果失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.JSON(200, object{"models": models, "saved_models": saved, "revision": channelModelDiscoveryRevision(channel)})
 }
 
@@ -158,6 +159,7 @@ func (a *App) saveChannelModelSelection(c *gin.Context) {
 		fail(c, 500, "保存所选模型失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	for _, id := range removedRouteIDs {
 		delete(a.weights, id)
@@ -200,5 +202,6 @@ func (a *App) acknowledgeChannelModels(c *gin.Context) {
 		fail(c, 500, "确认模型变化失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.JSON(200, object{"ok": true})
 }

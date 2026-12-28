@@ -7,6 +7,7 @@ import { requestEndLabel } from "./requestEnd";
 import RequestIPLocation from "./RequestIPLocation";
 import { Badge, ProtocolBadge } from "./WorkspaceControls";
 import { formatChannelLabel } from "./workspaceFormat";
+import { requestUsage } from "./requestRecordTooltip";
 import "./request-metrics.css";
 
 const exact = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -43,25 +44,26 @@ export function RequestStatusBadge({ row, showCode = false }: { row: RequestLog;
 
 export function CostDetails({ row, pending, expanded = false }: { row: RequestLog; pending: boolean; expanded?: boolean }) {
   const detail = row.cost_detail;
-  const usageKnown = !row.metrics_version || row.usage_recorded && !row.usage_warning;
+  const usage = requestUsage(row);
+  const usageKnown = usage.total != null;
   const unavailable = pending ? "等待核算" : "无法估算";
   const missingUsage = pending ? "等待用量" : "用量缺失";
   const partial = row.cost_status === "partial";
-  const total = row.cost_status === "unknown" ? unavailable : money(row.cost_micros);
-  const finalCost = detail?.attempt_cost_micros ?? (row.attempts <= 1 || row.metrics_version < 3 ? row.cost_status === "unknown" ? null : row.cost_micros : null);
+  const total = pending || row.cost_status === "unknown" ? unavailable : money(row.cost_micros);
+  const finalCost = pending ? null : detail?.attempt_cost_micros ?? (row.attempts <= 1 || row.metrics_version < 3 ? row.cost_status === "unknown" ? null : row.cost_micros : null);
   if (row.summary_only || !detail) {
     if (pending) return null;
     return <div className="request-log-footer"><span>{partial ? "已知费用小计" : "费用估算"} <span className="financial-number">{total}</span>{partial ? "，部分尝试费用未知。" : "，以上游账单为准。"}</span>{row.finished_at && <time dateTime={row.finished_at}>结束于 {date(row.finished_at)}</time>}</div>;
   }
-  const read = Math.min(Math.max(row.cache_read_tokens, 0), Math.max(row.input_tokens, 0));
-  const write = Math.min(Math.max(row.cache_write_tokens, 0), Math.max(row.input_tokens - read, 0));
+  const read = row.cache_read_tokens;
+  const write = row.cache_write_tokens;
   const write1h = Math.min(Math.max(row.cache_write_1h_tokens, 0), write);
   const lines = [
-    { label: "普通输入", tokens: Math.max(row.input_tokens - read - write, 0), rate: detail.rates.input },
-    { label: "缓存读取", tokens: read, rate: detail.rates.cache_read, fallback: true },
-    { label: "缓存写入（5分钟）", tokens: write - write1h, rate: detail.rates.cache_write, fallback: true },
-    { label: "缓存写入（1小时）", tokens: write1h, rate: detail.rates.cache_write_1h, fallback: true },
-    { label: "输出", tokens: row.output_tokens, rate: detail.rates.output },
+    { label: "普通输入", recorded: usage.input != null, tokens: Math.max(row.input_tokens - read - write, 0), rate: detail.rates.input },
+    { label: "缓存读取", recorded: usage.cacheRead != null, tokens: read, rate: detail.rates.cache_read, fallback: true },
+    { label: "缓存写入（5分钟）", recorded: usage.cacheWrite != null, tokens: write - write1h, rate: detail.rates.cache_write, fallback: true },
+    { label: "缓存写入（1小时）", recorded: usage.cacheWrite != null, tokens: write1h, rate: detail.rates.cache_write_1h, fallback: true },
+    { label: "输出", recorded: usage.output != null, tokens: row.output_tokens, rate: detail.rates.output },
   ];
   return (
     <details className="request-fee-details" open={expanded}>
@@ -75,9 +77,9 @@ export function CostDetails({ row, pending, expanded = false }: { row: RequestLo
               const rate = fallback ? detail.rates.input : line.rate;
               return <tr key={line.label}>
                 <td>{line.label}{fallback && <small>按普通输入价估算</small>}</td>
-                <td>{usageKnown ? exact(line.tokens) : missingUsage}</td>
+                <td>{line.recorded ? exact(line.tokens) : missingUsage}</td>
                 <td className="financial-number amount-column">{rate == null ? "未提供" : `$${(rate / 1e6).toLocaleString("en-US", { maximumFractionDigits: 6 })}`}</td>
-                <td className="financial-number amount-column">{!usageKnown ? unavailable : line.tokens === 0 ? "$0.000000" : rate == null ? unavailable : `$${(line.tokens * rate / 1e12).toFixed(9)}`}</td>
+                <td className="financial-number amount-column">{!usageKnown || pending ? unavailable : !line.recorded ? "—" : line.tokens === 0 ? "$0.000000" : rate == null ? unavailable : `$${(line.tokens * rate / 1e12).toFixed(9)}`}</td>
               </tr>;
             })}
           </tbody></table></div>
@@ -100,15 +102,15 @@ export function CostDetails({ row, pending, expanded = false }: { row: RequestLo
 export default function RequestMetrics({ row, channel, small = false, detail = false, children }: { row: RequestLog; channel?: ChannelRow; small?: boolean; detail?: boolean; children?: ReactNode }) {
   const pending = row.state === "running" || row.state === "streaming";
   const modern = row.metrics_version > 0;
-  const known = modern && row.usage_recorded && !row.usage_warning;
-  const missing = pending && !row.usage_warning ? "等待用量" : modern ? "未提供" : "未记录";
-  const input = known || !modern ? exact(row.input_tokens) : missing;
-  const output = known || !modern ? exact(row.output_tokens) : missing;
+  const usage = requestUsage(row);
+  const missing = modern ? usage.missing : "未记录";
+  const input = usage.input == null ? missing : exact(usage.input);
+  const output = usage.output == null ? missing : exact(usage.output);
   const timing = requestTiming(row);
   const timingValue = (ms: number | null | undefined, waiting: string) => ms == null ? pending ? waiting : "未记录" : duration(ms);
   const first = timing.firstWordMS == null && !row.stream ? "不适用" : timingValue(timing.firstWordMS, "等待输出");
-  const tps = known ? averageOutputTPS(row.output_tokens, row.duration_ms) : null;
-  const hit = known && row.cache_read_recorded && row.input_tokens > 0 ? Math.min(row.cache_read_tokens, row.input_tokens) / row.input_tokens * 100 : null;
+  const tps = modern ? averageOutputTPS(usage.output, row.duration_ms) : null;
+  const hit = usage.hit;
   const channelName = row.channel_name || channel?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
   const channelLabel = formatChannelLabel(channelName, row.account_name);
   const showRouting = row.routing_reason && (detail || !["按优先级选择可用成员", "按权重分配到此成员", "使用手动选定的成员", "备用亲和期内继续使用当前成员"].includes(row.routing_reason));
@@ -149,13 +151,13 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
         <Metric icon={<Radio size={16} />} label="首字" value={first} title="从收到请求到收到上游首个语义事件；Responses 思考项目开始也计入，初始化和心跳不计入。包含此前重试等待，旧口径记录不补造。" />
         {!small && <>
           <Metric tone="usage" icon={<FileInput size={16} />} label="输入总量" value={input} title="包含普通输入、缓存读取和缓存写入。" />
-          <Metric tone="usage" icon={<FileText size={16} />} label="未缓存输入" value={known && row.cache_read_recorded ? exact(Math.max(row.input_tokens - row.cache_read_tokens, 0)) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />
-          <Metric tone="usage" icon={<HardDriveDownload size={16} />} label="缓存读取" value={known && row.cache_read_recorded ? exact(row.cache_read_tokens) : missing} />
+          <Metric tone="usage" icon={<FileText size={16} />} label="未缓存输入" value={usage.input != null && usage.cacheRead != null && usage.input >= usage.cacheRead ? exact(usage.input - usage.cacheRead) : missing} title="输入总量减去缓存读取，包含可能发生的缓存写入；无需上游提供缓存写入数量即可计算。" />
+          <Metric tone="usage" icon={<HardDriveDownload size={16} />} label="缓存读取" value={usage.cacheRead != null ? exact(usage.cacheRead) : missing} />
           <Metric tone="usage" icon={<Percent size={16} />} label="缓存命中率" value={hit == null ? missing : `${hit.toFixed(2)}%`} title="缓存读取 Token ÷ 输入总 Token。" />
-          <Metric tone="usage" icon={<HardDriveUpload size={16} />} label="缓存写入" value={known && row.cache_write_recorded ? exact(row.cache_write_tokens) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />
+          <Metric tone="usage" icon={<HardDriveUpload size={16} />} label="缓存写入" value={usage.cacheWrite != null ? exact(usage.cacheWrite) : missing} title="仅显示上游明确返回的缓存写入数量；未提供不代表 0，也不影响未缓存输入的计算。" />
           <Metric tone="usage" icon={<FileOutput size={16} />} label="输出总量" value={output} title={row.reasoning_tokens == null ? "上游返回的输出 Token 总量。" : `包含 ${exact(row.reasoning_tokens)} 个推理 Token，不重复计费。`} />
         </>}
-        <Metric icon={<Gauge size={16} />} label="平均 TPS" value={tps == null ? pending && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
+        <Metric icon={<Gauge size={16} />} label="平均 TPS" value={tps == null ? pending && usage.output == null && !row.usage_warning ? "等待用量" : "无法计算" : `${tps.toLocaleString("en-US", { maximumFractionDigits: 2 })} t/s`} title="输出 Token 总数 ÷ 完整请求耗时，包含排队、思考、网络及重试等待；缺少有效用量或耗时时无法计算。适用于流式和非流式，不代表模型纯生成速度。" />
         <Metric tone="cost" icon={<Coins size={16} />} label={modern ? "费用估算" : "历史估算"} value={cost} title={row.cost_warning || undefined} />
       </div>
       {detail && <div className="request-log-context">

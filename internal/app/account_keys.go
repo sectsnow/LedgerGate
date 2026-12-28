@@ -355,5 +355,6 @@ func (a *App) importAccountChannels(c *gin.Context) {
 		fail(c, 409, err.Error())
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.JSON(200, gin.H{"created": created, "existing": skipped})
 }

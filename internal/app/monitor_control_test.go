@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,12 +59,97 @@ func TestAccountMonitoringControl(t *testing.T) {
 	}
 }
 
+func TestScheduledCollectionKeepsFutureOffsetTimestampDueBoundary(t *testing.T) {
+	a := testApp(t)
+	var futureCalls, dueCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer future" {
+			futureCalls.Add(1)
+		} else {
+			dueCalls.Add(1)
+		}
+		switch r.URL.Path {
+		case "/api/user/self":
+			fmt.Fprint(w, `{"data":{"quota":5000000,"used_quota":0}}`)
+		case "/api/log/self/stat":
+			fmt.Fprint(w, `{"data":{"quota":0}}`)
+		case "/api/user/self/groups":
+			fmt.Fprint(w, `{"data":{}}`)
+		case "/api/notice":
+			fmt.Fprint(w, `{"data":""}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	accounts := []Account{
+		{Name: "future-offset", Kind: "newapi", BaseURL: server.URL, Enabled: true, AuthMode: "token", Token: a.seal("future"), IntervalSeconds: 300, NextCheckAt: time.Now().Add(time.Hour).In(time.FixedZone("west", -12*60*60))},
+		{Name: "due-offset", Kind: "newapi", BaseURL: server.URL, Enabled: true, AuthMode: "token", Token: a.seal("due"), IntervalSeconds: 300, NextCheckAt: time.Now().Add(-time.Minute).In(time.FixedZone("east", (14*60+59)*60))},
+	}
+	for i := range accounts {
+		if err := a.DB.Create(&accounts[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.DB.Model(&accounts[1]).Update("next_check_at", accounts[1].NextCheckAt.Format(time.RFC3339Nano)).Error; err != nil {
+		t.Fatal(err)
+	}
+	a.checkDueAccounts(context.Background())
+	var saved []Account
+	if err := a.DB.Order("id").Find(&saved).Error; err != nil || len(saved) != 2 || saved[0].CheckedAt != nil || saved[1].CheckedAt == nil || futureCalls.Load() != 0 || dueCalls.Load() == 0 {
+		t.Fatalf("scheduled collection used lexical timestamps: accounts=%+v future=%d due=%d err=%v", saved, futureCalls.Load(), dueCalls.Load(), err)
+	}
+}
+
+func TestScheduledTimeColumnsHaveIndexes(t *testing.T) {
+	a := testApp(t)
+	if !a.DB.Migrator().HasIndex(&Account{}, "idx_accounts_next_check_at") ||
+		!a.DB.Migrator().HasIndex(&Alert{}, "idx_alerts_next_retry_at") ||
+		!a.DB.Migrator().HasIndex(&NotificationDelivery{}, "idx_notification_deliveries_next_retry_at") ||
+		!a.DB.Migrator().HasIndex(&NotificationDelivery{}, "idx_notification_deliveries_status_retry") {
+		t.Fatal("scheduled monitor or notification time index is missing")
+	}
+}
+
+func TestScheduledQueriesUseIndexedTimeRanges(t *testing.T) {
+	a := testApp(t)
+	queries := []struct {
+		name, sql, index string
+		args             []any
+	}{
+		{
+			name:  "monitor",
+			sql:   `SELECT * FROM accounts WHERE enabled = ? AND next_check_at < ? AND julianday(next_check_at) <= julianday(?) ORDER BY julianday(next_check_at), id LIMIT 8`,
+			index: "idx_accounts_next_check_at",
+			args:  []any{true, scheduledTimeUpperBound(time.Now()), time.Now()},
+		},
+		{
+			name:  "notification",
+			sql:   `SELECT * FROM notification_deliveries WHERE status = ? AND alert_id IS NOT NULL AND next_retry_at < ? AND julianday(next_retry_at) <= julianday(?) AND channel_id IN (SELECT id FROM notification_channels WHERE enabled = ?) ORDER BY julianday(next_retry_at), id LIMIT 10`,
+			index: "idx_notification_deliveries_status_retry",
+			args:  []any{"pending", scheduledTimeUpperBound(time.Now()), time.Now(), true},
+		},
+	}
+	for _, query := range queries {
+		var plan []struct{ Detail string }
+		if err := a.DB.Raw("EXPLAIN QUERY PLAN "+query.sql, query.args...).Scan(&plan).Error; err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, row := range plan {
+			t.Log(query.name, row.Detail)
+			found = found || strings.Contains(row.Detail, query.index)
+		}
+		if !found {
+			t.Fatalf("%s query did not use %s: %+v", query.name, query.index, plan)
+		}
+	}
+}
+
 func TestPauseDuringCollectionAndQueuedChecks(t *testing.T) {
 	a := testApp(t)
 	// 单个工作线程保证第二个账户处于排队状态，另有测试覆盖并发采集。
-	if err := a.DB.Model(&Setting{}).Where("id=1").Update("monitor_concurrency", 1).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"monitor_concurrency": 1})
 	h := a.Router()
 	cookie := loginForTest(t, h)
 	entered, release := make(chan struct{}), make(chan struct{})

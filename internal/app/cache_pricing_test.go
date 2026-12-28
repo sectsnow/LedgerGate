@@ -41,10 +41,89 @@ func TestCacheUsageRoundTripAndCost(t *testing.T) {
 				var converted completion
 				converted.applyUsage(object{"usage": result.usageBody(outputProtocol)}, outputProtocol)
 				if converted.Input != result.Input || converted.Output != result.Output || converted.CacheRead != result.CacheRead || converted.CacheWrite != result.CacheWrite || converted.CacheWrite1h != result.CacheWrite1h {
-					t.Fatalf("conversion %s -> %s lost cache usage", protocol, outputProtocol)
+					t.Fatalf("conversion %s -> %s lost cache usage: got %+v want %+v body=%#v", protocol, outputProtocol, converted, result, result.usageBody(outputProtocol))
 				}
 			}
 		})
+	}
+}
+
+func TestUsageBodyOmitsUnseenTokenFields(t *testing.T) {
+	for _, test := range []struct {
+		usage         object
+		input, output bool
+	}{
+		{object{}, false, false},
+		{object{"input_tokens": 12}, true, false},
+		{object{"output_tokens": 34}, false, true},
+		{object{"input_tokens": nil, "output_tokens": 0}, false, true},
+		{object{"input_tokens": 1, "output_tokens": -1}, true, false},
+		{object{"input_tokens": 0, "output_tokens": 0}, true, true},
+	} {
+		var result completion
+		result.applyUsage(object{"usage": test.usage}, "responses")
+		for _, protocol := range []string{"openai", "responses", "anthropic"} {
+			usage := result.usageBody(protocol)
+			input, output := "input_tokens", "output_tokens"
+			if protocol == "openai" {
+				input, output = "prompt_tokens", "completion_tokens"
+			}
+			_, hasInput := usage[input]
+			_, hasOutput := usage[output]
+			_, hasTotal := usage["total_tokens"]
+			if hasInput != test.input || hasOutput != test.output || hasTotal != (protocol != "anthropic" && test.input && test.output) {
+				t.Fatalf("%s usage presence changed: %#v -> %#v", protocol, test.usage, usage)
+			}
+		}
+	}
+}
+
+func TestCacheUsageKeepsLastValidValueAndPricesOneHourOnly(t *testing.T) {
+	var result completion
+	result.applyUsage(object{"usage": object{"prompt_tokens": 25, "completion_tokens": 12, "prompt_tokens_details": object{"cached_tokens": 5, "cache_creation_tokens": 9, "cache_creation_1h_tokens": 4}}}, "openai")
+	result.applyUsage(object{"usage": object{"prompt_tokens_details": object{"cached_tokens": nil, "cache_creation_tokens": "bad"}}}, "openai")
+	if result.CacheRead != 5 || result.CacheWrite != 9 || result.CacheWrite1h != 4 || !result.CacheReadSeen || !result.CacheWriteSeen || result.UsageWarning == "" {
+		t.Fatalf("invalid later cache data overwrote valid values or was ignored: %+v", result)
+	}
+
+	var oneHour completion
+	oneHour.applyUsage(object{"usage": object{"prompt_tokens": 25, "completion_tokens": 12, "prompt_tokens_details": object{"cache_creation_1h_tokens": 9}}}, "openai")
+	if oneHour.CacheWrite != 9 || oneHour.CacheWrite1h != 9 || !oneHour.CacheWriteSeen {
+		t.Fatalf("one-hour-only cache write did not contribute to total write usage: %+v", oneHour)
+	}
+	price := &modelPricing{Mode: "token", priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(10_000_000), CacheWrite1h: intPointer(4_000_000)}}
+	if cost, status, warning := pricedCost(oneHour, price); status != "estimated" || cost != 188 || warning != "" {
+		t.Fatalf("one-hour-only cache write used ordinary input pricing: %d/%s/%s", cost, status, warning)
+	}
+	price.CacheWrite1h = nil
+	if cost, status, warning := pricedCost(oneHour, price); status != "estimated" || cost != 170 || !strings.Contains(warning, "缓存写入（1小时）价格，暂按普通输入价估算") {
+		t.Fatalf("missing one-hour price must use disclosed input fallback: %d/%s/%s", cost, status, warning)
+	}
+}
+
+func TestAnthropicLateCacheUsageAndExplicitZero(t *testing.T) {
+	var result completion
+	result.applyUsage(object{"usage": object{"input_tokens": 100}}, "anthropic")
+	result.applyUsage(object{"usage": object{"output_tokens": 20, "cache_creation": object{"ephemeral_1h_input_tokens": 7}}}, "anthropic")
+	if result.Input != 107 || result.Output != 20 || result.CacheWrite != 7 || result.CacheWrite1h != 7 || !result.CacheWriteSeen {
+		t.Fatalf("late one-hour cache usage was not merged into total input: %+v", result)
+	}
+	body := result.usageBody("anthropic")
+	if integer(body["input_tokens"]) != 100 || integer(body["cache_creation_input_tokens"]) != 7 || integer(obj(body["cache_creation"])["ephemeral_1h_input_tokens"]) != 7 {
+		t.Fatalf("Anthropic conversion lost total or one-hour cache write: %#v", body)
+	}
+
+	result.applyUsage(object{"usage": object{"cache_read_input_tokens": 9, "cache_creation": object{"ephemeral_5m_input_tokens": 3}}}, "anthropic")
+	if result.Input != 119 || result.CacheWrite != 10 || result.CacheWrite1h != 7 {
+		t.Fatalf("cache subcomponents did not merge across frames: %+v", result)
+	}
+	result.applyUsage(object{"usage": object{"cache_creation": object{"ephemeral_1h_input_tokens": 0}}}, "anthropic")
+	if result.Input != 112 || result.CacheWrite != 3 || result.CacheWrite1h != 0 {
+		t.Fatalf("explicit zero should only clear one-hour usage: %+v", result)
+	}
+	result.applyUsage(object{"usage": object{"cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}, "anthropic")
+	if !result.CacheWriteSeen || result.Input != 100 || result.CacheWrite != 0 || result.CacheRead != 0 || result.UsageWarning != "" {
+		t.Fatalf("explicit zero cache usage was treated as absent: %+v", result)
 	}
 }
 
@@ -113,7 +192,9 @@ func TestGatewayPersistsCacheCostAcrossProtocolConversion(t *testing.T) {
 	gin.SetMode(gin.ReleaseMode)
 	a := testApp(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := completionBody(completion{ID: "cached", Text: "ok", Input: 1000, Output: 100, CacheRead: 600, CacheWrite: 300, CacheWrite1h: 100, Finish: "stop"}, "anthropic", "upstream-model")
+		result := completion{ID: "cached", Text: "ok", Finish: "stop"}
+		result.applyUsage(cachedUsageFixture("anthropic"), "anthropic")
+		body, err := completionBody(result, "anthropic", "upstream-model")
 		if err != nil {
 			t.Error(err)
 			return

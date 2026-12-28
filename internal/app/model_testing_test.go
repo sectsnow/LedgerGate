@@ -29,6 +29,31 @@ func runModelTest(t *testing.T, h http.Handler, cookie string, channel Channel, 
 	return result
 }
 
+func TestModelTestTextUsesSSEEventName(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if r.URL.Path == "/v1/messages" {
+			_ = writeFrame(w, "content_block_delta", `{"delta":{"type":"text_delta","text":"event text"}}`)
+			_ = writeFrame(w, "message_stop", "{}")
+			return
+		}
+		_ = writeFrame(w, "response.output_text.delta", `{"delta":"event "}`)
+		_ = writeFrame(w, "response.output_text.done", `{"text":"event text"}`)
+		_ = writeFrame(w, "response.completed", `{"response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"event text"}]}]}}`)
+	}))
+	defer upstream.Close()
+	channel := createChannel(t, h, cookie, "event preview", upstream.URL, "openai")
+	for _, protocol := range []string{"responses", "anthropic"} {
+		result := runModelTest(t, h, cookie, channel, object{"model": "demo", "protocol": protocol, "prompt": "hello", "max_tokens": 64, "stream": true})
+		if !result.Success || result.Text != "event text" || result.FirstContentMS == nil {
+			t.Fatalf("event-only %s preview: %+v", protocol, result)
+		}
+	}
+}
+
 func TestModelTestingProtocolsAndKeys(t *testing.T) {
 	a := testApp(t)
 	h := a.Router()
@@ -158,7 +183,7 @@ func TestModelTestingCostAndRequestAccounting(t *testing.T) {
 	if err := a.DB.First(&stored, channel.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	account := Account{Name: "priced account", Status: "ok"}
+	account := Account{Name: "priced account", Status: "ok", Currency: "USD"}
 	if err := a.DB.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +210,26 @@ func TestModelTestingCostAndRequestAccounting(t *testing.T) {
 	log := latestRequestForTest(t, a)
 	if log.KeyID != 0 || log.KeyName != "模型测试" || log.AccountName != account.Name || log.ChannelID != stored.ID || log.Model != "priced-model" || log.CostMicros != 1110 || log.CostDetail == nil || !log.CostDetail.MultiplierApplied || log.CacheWrite1hTokens != 100 {
 		t.Fatalf("test request did not retain cost and identity: %+v", log)
+	}
+	var attempt RequestAttemptHour
+	if err := a.DB.First(&attempt, "channel_id = ?", stored.ID).Error; err != nil || attempt.GroupID != group.ID || attempt.AccountID != account.ID || attempt.Currency != "USD" || attempt.CostMicros != 1110 {
+		t.Fatalf("model test attempt attribution missing: %+v %v", attempt, err)
+	}
+	quality := call(h, "GET", "/api/request-attempt-quality?model=alias", "", cookie)
+	var qualityResponse struct{ Items []attemptQualityRow }
+	if quality.Code != http.StatusOK || json.Unmarshal(quality.Body.Bytes(), &qualityResponse) != nil || len(qualityResponse.Items) != 1 || qualityResponse.Items[0].ChannelID != stored.ID || qualityResponse.Items[0].KnownCosts != 1 || qualityResponse.Items[0].CostMicros != 1110 {
+		t.Fatalf("model test missing from channel quality: %d %s", quality.Code, quality.Body.String())
+	}
+	analysis := call(h, "GET", "/api/request-analysis?days=7", "", cookie)
+	var report requestAnalysisReport
+	if analysis.Code != http.StatusOK || json.Unmarshal(analysis.Body.Bytes(), &report) != nil {
+		t.Fatal(analysis.Code, analysis.Body.String())
+	}
+	for _, dimension := range []string{"model", "key", "channel", "account"} {
+		rows := report.Dimensions[dimension]
+		if len(rows) != 1 || rows[0].Known != 1 || rows[0].Unknown != 0 || rows[0].CostMicros != 1110 {
+			t.Fatalf("inconsistent model test cost for %s: %s", dimension, analysis.Body.String())
+		}
 	}
 	_, detail, found := a.cachedRequestDetail(log.ID)
 	if !found || strings.Contains(detail.RequestBody, "secret test prompt") || len(detail.Attempts) != 1 || detail.Attempts[0].Status != 200 {

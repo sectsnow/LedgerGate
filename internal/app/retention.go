@@ -46,6 +46,8 @@ func saveRequestDays(tx *gorm.DB, rows []RequestDay) error {
 }
 
 func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
+	a.summaryMu.Lock()
+	var summaryCount int64
 	if err := a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var setting Setting
 		if err := tx.First(&setting, 1).Error; err != nil {
@@ -57,10 +59,13 @@ func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
 		if err := tx.Where("(subject LIKE 'key:%:daily:%' OR subject LIKE 'key:%:monthly:%') AND last_emitted < ?", now.AddDate(0, 0, -400)).Delete(&GatewayAlertState{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("expires_at < ?", now).Delete(&responsesRoute{}).Error; err != nil {
+		if err := tx.Where("expires_at < ? AND julianday(expires_at) < julianday(?)", now.UTC().Add(14*time.Hour), now).Delete(&responsesRoute{}).Error; err != nil {
 			return err
 		}
 		if err := trimRequestSummaries(tx, now, setting.RuntimeOptions); err != nil {
+			return err
+		}
+		if err := tx.Model(&RequestSummary{}).Count(&summaryCount).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("date < ?", usageDay(now).AddDate(0, 0, -399).Format("2006-01-02")).Delete(&KeyUsageDay{}).Error; err != nil {
@@ -94,9 +99,12 @@ func (a *App) cleanupHistory(ctx context.Context, now time.Time) error {
 		if err := tx.Where("julianday(created_at) < julianday(?)", legacyStart).Delete(&Snapshot{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("expires_at < ?", now).Delete(&Session{}).Error
+		return tx.Where("julianday(expires_at) < julianday(?)", now).Delete(&Session{}).Error
 	}); err != nil {
+		a.summaryMu.Unlock()
 		return err
 	}
+	a.summaryCount = summaryCount
+	a.summaryMu.Unlock()
 	return a.reclaimDatabase(ctx)
 }

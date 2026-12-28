@@ -254,9 +254,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 	routeRate := a.recordRequestRoute(&log, Route{Model: input.Model}, channel, input.Protocol)
 	var trace *requestTrace
 	defer func() {
-		if usage.UsageSeen && (!usage.InputSeen || !usage.OutputSeen) && usage.UsageWarning == "" {
-			usage.UsageWarning = "上游未返回完整的输入和输出 Token 用量"
-		}
+		usage.checkUsageCompleteness()
 		result.DurationMS = time.Since(started).Milliseconds()
 		if !timing.First.IsZero() {
 			result.FirstTokenMS = intPointer(timing.First.Sub(started).Milliseconds())
@@ -265,8 +263,11 @@ func (a *App) testChannelModel(c *gin.Context) {
 			result.FirstContentMS = intPointer(timing.FirstContent.Sub(started).Milliseconds())
 			result.GenerationMS = intPointer(max(result.DurationMS-*result.FirstContentMS, 0))
 		}
-		if usage.UsageSeen && usage.UsageWarning == "" {
-			result.InputTokens, result.OutputTokens = intPointer(usage.Input), intPointer(usage.Output)
+		if usage.InputSeen {
+			result.InputTokens = intPointer(usage.Input)
+		}
+		if usage.OutputSeen {
+			result.OutputTokens = intPointer(usage.Output)
 		}
 		if usage.CacheReadSeen {
 			result.CacheRead = intPointer(usage.CacheRead)
@@ -302,6 +303,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 					log.CostWarning = usage.UsageWarning
 				}
 			}
+			trace.attemptMetrics(log, timing.First, upstreamDiagnostic{})
 			result.CostMicros, result.CostStatus, result.CostWarning = log.CostMicros, log.CostStatus, log.CostWarning
 			usage.Finish = modelTestPreview(usage.Finish, key, 512)
 			usage.IncompleteReason = modelTestPreview(usage.IncompleteReason, key, 512)
@@ -323,7 +325,11 @@ func (a *App) testChannelModel(c *gin.Context) {
 		req.Header.Set("Accept", "text/event-stream")
 	}
 	trace = a.beginRequestTrace(&log)
-	a.traceAttempt(trace, log, 0, 0, "", started)
+	var accountID uint
+	if channel.AccountID != nil {
+		accountID = *channel.AccountID
+	}
+	a.traceAttempt(trace, log, group.ID, accountID, routeRate.Currency, started)
 	trace.setRequest(log, object{"model": input.Model, "stream": input.Stream, "note": "模型测试正文未记录"})
 	// 单次请求，不使用网关重试，也不改变渠道的启用或冷却状态。
 	resp, err := a.doRequest(req, channel.UseProxy)
@@ -336,6 +342,10 @@ func (a *App) testChannelModel(c *gin.Context) {
 	result.Status = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		if value, decodeErr := decodeJSON(raw); decodeErr == nil {
+			usage.applyUsage(obj(value), input.Protocol)
+			usage.applyUsage(obj(obj(value)["response"]), input.Protocol)
+		}
 		message := modelTestUpstreamError(raw)
 		result.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		if message != "" {
@@ -357,7 +367,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 				result.Error = "上游流未正常结束、读取失败或响应过大"
 				return
 			}
-			_, done, inspectErr := inspectEvent(event, input.Protocol, &usage, false)
+			inspection, inspectErr := inspectSSEEvent(event, input.Protocol, &usage, false)
 			trace.usage(usage)
 			if inspectErr != nil {
 				result.Error = inspectErr.Error()
@@ -366,16 +376,14 @@ func (a *App) testChannelModel(c *gin.Context) {
 				}
 				return
 			}
-			if timing.observe(event, input.Protocol, received) {
+			if timing.observeInspection(event, input.Protocol, received, inspection) {
 				trace.recordTimings(timing)
 			}
-			if value, decodeErr := decodeJSON([]byte(event.Data)); decodeErr == nil {
-				text := modelTestText(obj(value), input.Protocol, true)
-				if len(result.Text) < 16384 {
-					result.Text += modelTestPreview(text, "", 16384-len(result.Text))
-				}
+			if inspection.ParseErr == nil && len(result.Text) < 16384 {
+				text := usage.modelTestText(obj(inspection.Value), input.Protocol, &event)
+				result.Text += modelTestPreview(text, "", 16384-len(result.Text))
 			}
-			if done {
+			if inspection.Done {
 				responseComplete = true
 				break
 			}
@@ -407,7 +415,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 		responseComplete = true
 		usage.applyUsage(response, input.Protocol)
 		usage.captureEnd(response, input.Protocol)
-		result.Text = modelTestText(response, input.Protocol, false)
+		result.Text = usage.modelTestText(response, input.Protocol, nil)
 		if strings.TrimSpace(result.Text) == "" {
 			result.Error = "上游未返回文本；请检查模型类型或提高输出上限后重试"
 			return
@@ -448,7 +456,7 @@ func modelTestUpstreamError(raw []byte) string {
 	return str(body["message"])
 }
 
-func modelTestText(body object, protocol string, stream bool) string {
+func (result *completion) modelTestText(body object, protocol string, event *sseEvent) string {
 	var text strings.Builder
 	content := func(value any) {
 		if value, ok := value.(string); ok {
@@ -469,7 +477,7 @@ func modelTestText(body object, protocol string, stream bool) string {
 	} else if protocol == "openai" {
 		for _, raw := range array(body["choices"]) {
 			field := "message"
-			if stream {
+			if event != nil {
 				field = "delta"
 			}
 			message := obj(obj(raw)[field])
@@ -479,18 +487,19 @@ func modelTestText(body object, protocol string, stream bool) string {
 			}
 		}
 	} else if protocol == "anthropic" {
-		if !stream {
+		if event == nil {
 			content(body["content"])
-		} else if str(body["type"]) == "content_block_start" {
+		} else if event.kind(body) == "content_block_start" {
 			content([]any{body["content_block"]})
-		} else if str(body["type"]) == "content_block_delta" {
+		} else if event.kind(body) == "content_block_delta" {
 			content([]any{body["delta"]})
 		}
-	} else if stream {
-		switch str(body["type"]) {
-		case "response.output_text.delta", "response.refusal.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
-			text.WriteString(str(body["delta"]))
+	} else if event != nil {
+		kind := event.kind(body)
+		if kind == "response.reasoning_text.delta" || kind == "response.reasoning_summary_text.delta" {
+			return str(body["delta"])
 		}
+		return result.responseTextDelta(kind, body)
 	} else {
 		for _, raw := range array(body["output"]) {
 			item := obj(raw)
@@ -564,6 +573,7 @@ func (a *App) removeChannelTestModels(c *gin.Context) {
 		fail(c, 500, "移除模型失败，原配置已保留")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	for _, id := range routeIDs {
 		delete(a.weights, id)

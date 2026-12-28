@@ -1,20 +1,160 @@
 package app
 
 import (
+	"fmt"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type requestHistoryFilters struct {
+	search      string
+	exact       bool
 	key         string
 	model       string
 	channel     string
 	protocol    string
 	requestType string
+}
+
+const requestOptionLimit = 512
+
+// 近期记录可能包含超长的未知模型名或错误文本。保留可辨认的前缀，并区分同前缀的值。
+func requestOptionValue(value string) string {
+	if len(value) <= requestOptionLimit {
+		return value
+	}
+	return shortMetadata(value) + "…#" + digest(value)[:16]
+}
+
+func requestSearchValues(log RequestLog) []string {
+	return []string{log.RequestID, log.Model, log.UpstreamModel, log.ChannelName, log.KeyName, log.ClientIP, log.Error}
+}
+
+type requestFilterOptions struct {
+	Search      []string `json:"search"`
+	Keys        []string `json:"keys"`
+	Models      []string `json:"models"`
+	Channels    []string `json:"channels"`
+	DataWarning string   `json:"data_warning,omitempty"`
+}
+
+type requestFilterOptionSet struct {
+	search   map[string]struct{}
+	keys     map[string]struct{}
+	models   map[string]struct{}
+	channels map[string]struct{}
+}
+
+func newRequestFilterOptionSet() requestFilterOptionSet {
+	return requestFilterOptionSet{
+		search:   map[string]struct{}{},
+		keys:     map[string]struct{}{},
+		models:   map[string]struct{}{},
+		channels: map[string]struct{}{},
+	}
+}
+
+func (options *requestFilterOptionSet) add(log RequestLog) {
+	add := func(set map[string]struct{}, values ...string) {
+		for _, value := range values {
+			if value != "" {
+				set[requestOptionValue(value)] = struct{}{}
+			}
+		}
+	}
+	add(options.search, requestSearchValues(log)...)
+	add(options.keys, log.KeyName)
+	add(options.models, log.Model, log.UpstreamModel)
+	add(options.channels, log.ChannelName, log.AccountName)
+}
+
+func (options requestFilterOptionSet) result() requestFilterOptions {
+	values := func(items map[string]struct{}) []string {
+		result := make([]string, 0, len(items))
+		for item := range items {
+			result = append(result, item)
+		}
+		sort.Strings(result)
+		return result
+	}
+	return requestFilterOptions{Search: values(options.search), Keys: values(options.keys), Models: values(options.models), Channels: values(options.channels)}
+}
+
+func summaryDataWarning(count int) string {
+	if count <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("部分历史摘要损坏，已跳过 %d 条", count)
+}
+
+func recentRequestOptions(rows []RequestLog, start, end time.Time) requestFilterOptions {
+	options := newRequestFilterOptionSet()
+	for _, row := range rows {
+		if end.IsZero() || !row.CreatedAt.Before(start) && row.CreatedAt.Before(end) {
+			options.add(row)
+		}
+	}
+	return options.result()
+}
+
+func (a *App) requestFilterOptions(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	start, end, _, ok := requestHistoryDateRange(c)
+	if !ok {
+		return
+	}
+	switch c.Query("source") {
+	case "recent":
+		rows, _ := a.requestSummaries()
+		c.JSON(200, recentRequestOptions(rows, start, end))
+	case "history":
+		options := newRequestFilterOptionSet()
+		query := a.requestSummaryRange(c, start, end)
+		fields := []struct {
+			column string
+			sets   []map[string]struct{}
+		}{
+			{"request_id", []map[string]struct{}{options.search}},
+			{"model", []map[string]struct{}{options.search, options.models}},
+			{"upstream_model", []map[string]struct{}{options.search, options.models}},
+			{"channel_name", []map[string]struct{}{options.search, options.channels}},
+			{"account_name", []map[string]struct{}{options.channels}},
+			{"key_name", []map[string]struct{}{options.search, options.keys}},
+			{"client_ip", []map[string]struct{}{options.search}},
+			{"error", []map[string]struct{}{options.search}},
+		}
+		for _, field := range fields {
+			var values []string
+			if err := query.Session(&gorm.Session{}).
+				Where("metadata_version <> 0 AND "+field.column+" <> ''").
+				Distinct(field.column).Pluck(field.column, &values).Error; err != nil {
+				fail(c, 500, "读取请求筛选选项失败")
+				return
+			}
+			for _, value := range values {
+				value = requestOptionValue(value)
+				for _, set := range field.sets {
+					set[value] = struct{}{}
+				}
+			}
+		}
+		corrupt, err := scanSummaryFilters(query.Where("metadata_version < 2"), options.add)
+		if err != nil {
+			fail(c, 500, "读取请求筛选选项失败")
+			return
+		}
+		result := options.result()
+		result.DataWarning = summaryDataWarning(corrupt)
+		c.JSON(200, result)
+	default:
+		fail(c, 400, "请求记录来源无效")
+	}
 }
 
 func requestHistoryDateRange(c *gin.Context) (time.Time, time.Time, bool, bool) {
@@ -35,14 +175,31 @@ func requestHistoryDateRange(c *gin.Context) (time.Time, time.Time, bool, bool) 
 }
 
 func parseRequestHistoryFilters(c *gin.Context) (requestHistoryFilters, bool) {
+	exact := c.Query("match") == "exact"
+	fieldLimit, searchLimit := 160, 200
+	if exact {
+		fieldLimit, searchLimit = requestOptionLimit, requestOptionLimit
+	}
+	value := func(name string) string {
+		if exact {
+			return c.Query(name)
+		}
+		return strings.TrimSpace(c.Query(name))
+	}
 	filters := requestHistoryFilters{
-		key:         strings.TrimSpace(c.Query("key")),
-		model:       strings.TrimSpace(c.Query("model")),
-		channel:     strings.TrimSpace(c.Query("channel")),
+		search:      value("q"),
+		exact:       exact,
+		key:         value("key"),
+		model:       value("model"),
+		channel:     value("channel"),
 		protocol:    strings.TrimSpace(c.Query("protocol")),
 		requestType: c.Query("request_type"),
 	}
-	if len(filters.key) > 160 || len(filters.model) > 160 || len(filters.channel) > 160 || len(filters.protocol) > 40 {
+	if len(filters.search) > searchLimit {
+		fail(c, 400, "搜索内容过长")
+		return requestHistoryFilters{}, false
+	}
+	if len(filters.key) > fieldLimit || len(filters.model) > fieldLimit || len(filters.channel) > fieldLimit || len(filters.protocol) > 40 {
 		fail(c, 400, "筛选内容过长")
 		return requestHistoryFilters{}, false
 	}
@@ -53,13 +210,26 @@ func parseRequestHistoryFilters(c *gin.Context) (requestHistoryFilters, bool) {
 	return filters, true
 }
 
-func (filters requestHistoryFilters) matches(log RequestLog) bool {
-	contains := func(value, query string) bool {
-		return query == "" || strings.Contains(strings.ToLower(value), strings.ToLower(query))
+func (filters requestHistoryFilters) match(query string, values ...string) bool {
+	if query == "" {
+		return true
 	}
-	if !contains(log.KeyName, filters.key) ||
-		!contains(log.Model+"\n"+log.UpstreamModel, filters.model) ||
-		!contains(log.ChannelName+"\n"+log.AccountName, filters.channel) {
+	for _, value := range values {
+		if filters.exact {
+			if requestOptionValue(value) == query {
+				return true
+			}
+		} else if strings.Contains(strings.ToLower(value), strings.ToLower(query)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (filters requestHistoryFilters) matches(log RequestLog) bool {
+	if !filters.match(filters.key, log.KeyName) ||
+		!filters.match(filters.model, log.Model, log.UpstreamModel) ||
+		!filters.match(filters.channel, log.ChannelName, log.AccountName) {
 		return false
 	}
 	if filters.protocol != "" {
@@ -74,8 +244,9 @@ func (filters requestHistoryFilters) matches(log RequestLog) bool {
 	return filters.requestType == "" || filters.requestType == "stream" && log.Stream || filters.requestType == "sync" && !log.Stream
 }
 
-func requestSearchMatches(log RequestLog, search string) bool {
-	return search == "" || strings.Contains(strings.ToLower(strings.Join([]string{log.RequestID, log.Model, log.UpstreamModel, log.ChannelName, log.KeyName, log.ClientIP, log.Error}, "\n")), search)
+// 下拉选项遵守所选时段，旧接口仍可用完整编号跨日期定位。
+func (filters requestHistoryFilters) globalIDSearch() bool {
+	return !filters.exact && fullRequestID.MatchString(filters.search)
 }
 
 func requestClientIP(c *gin.Context) string {
@@ -103,13 +274,6 @@ func (a *App) listRequests(c *gin.Context) {
 			return
 		}
 	}
-	query := strings.TrimSpace(c.Query("q"))
-	search := strings.ToLower(query)
-	fullIDSearch := fullRequestID.MatchString(query)
-	if len(search) > 200 {
-		fail(c, 400, "搜索内容过长")
-		return
-	}
 	state := c.Query("state")
 	switch state {
 	case "", "running", "completed", "failed", "cancelled":
@@ -121,21 +285,23 @@ func (a *App) listRequests(c *gin.Context) {
 	if !ok {
 		return
 	}
+	fullIDSearch := filters.globalIDSearch()
 	start, end, filterByDate, ok := requestHistoryDateRange(c)
 	if !ok {
 		return
 	}
+	filterByDate = filterByDate && !fullIDSearch
 	all, active := a.requestSummaries()
 	items := []RequestLog{}
 	for _, log := range all {
 		log.State = requestState(log)
-		if filterByDate && !fullIDSearch && (log.CreatedAt.Before(start) || !log.CreatedAt.Before(end)) {
+		if filterByDate && (log.CreatedAt.Before(start) || !log.CreatedAt.Before(end)) {
 			continue
 		}
 		if state != "" && !(state == "running" && activeRequest(log.State)) && state != log.State {
 			continue
 		}
-		if (fullIDSearch && log.RequestID != query) || !requestSearchMatches(log, search) || !filters.matches(log) {
+		if (fullIDSearch && log.RequestID != filters.search) || !filters.match(filters.search, requestSearchValues(log)...) || !filters.matches(log) {
 			continue
 		}
 		items = append(items, log)
@@ -149,7 +315,11 @@ func (a *App) listRequests(c *gin.Context) {
 		c.JSON(200, items)
 		return
 	}
-	c.JSON(200, object{"items": items, "total": total, "page": page, "page_size": size, "active": active})
+	result := object{"items": items, "total": total, "page": page, "page_size": size, "active": active}
+	if c.Query("include_options") == "1" {
+		result["options"] = recentRequestOptions(all, start, end)
+	}
+	c.JSON(200, result)
 }
 
 func (a *App) requestDetail(c *gin.Context) {

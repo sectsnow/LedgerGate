@@ -13,7 +13,44 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
+
+func TestAvailableChannelsLoadsAccountsInOneQuery(t *testing.T) {
+	a := testApp(t)
+	now := time.Now()
+	accounts := []Account{
+		{Name: "active", Enabled: true},
+		{Name: "paused", Enabled: false},
+		{Name: "empty", Enabled: true, BlockEmpty: true, CheckedAt: &now, IntervalSeconds: 300, Status: "low", Balance: floatPointer(0)},
+	}
+	if err := a.DB.Create(&accounts).Error; err != nil {
+		t.Fatal(err)
+	}
+	channels := []Channel{
+		{Name: "standalone", Enabled: true},
+		{Name: "active", AccountID: &accounts[0].ID, Enabled: true},
+		{Name: "paused", AccountID: &accounts[1].ID, Enabled: true},
+		{Name: "empty", AccountID: &accounts[2].ID, Enabled: true},
+		{Name: "disabled", Enabled: false},
+	}
+	if err := a.DB.Create(&channels).Error; err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	if err := a.DB.Callback().Query().Before("gorm:query").Register("test:channel_query_count", func(db *gorm.DB) {
+		if !db.DryRun {
+			queries++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := availableChannels(a.DB)
+	if err != nil || queries != 1 || len(got) != 2 || got[channels[0].ID].Name != "standalone" ||
+		got[channels[0].ID].Account != nil || got[channels[1].ID].Account == nil || got[channels[1].ID].Account.Name != "active" {
+		t.Fatalf("unexpected candidates: %+v, queries=%d, err=%v", got, queries, err)
+	}
+}
 
 func admissionContext() (*gin.Context, *httptest.ResponseRecorder) {
 	w := httptest.NewRecorder()
@@ -101,9 +138,7 @@ func TestRequestSummaryRestartPrivacyBoundsAndKeyUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DB.Model(&Setting{}).Where("id = 1").Update("request_digest_limit", 2).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"request_digest_limit": 2})
 	key := APIKey{Name: "history", Enabled: true}
 	a.DB.Create(&key)
 	var last uint

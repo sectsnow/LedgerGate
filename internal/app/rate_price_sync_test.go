@@ -120,7 +120,7 @@ func TestRateCollectionRefreshesOnlyAffectedAutomaticPrices(t *testing.T) {
 		}
 	}
 	var record RequestLog
-	a.recordRequestCost(&record, completion{Input: 100, Output: 10, UsageSeen: true}, saved, saved.Routes[0], channel, requestRate{Linked: true, Multiplier: floatPointer(0.2)})
+	a.recordRequestCost(&record, completion{Input: 100, Output: 10, UsageSeen: true, InputSeen: true, OutputSeen: true}, saved, saved.Routes[0], channel, requestRate{Linked: true, Multiplier: floatPointer(0.2), GroupID: "7"})
 	if record.CostMicros != 60 || record.CostWarning != "" {
 		t.Fatalf("new request used old rate: %+v", record)
 	}
@@ -220,5 +220,102 @@ func TestFullPriceSyncRejectsChangedRateSnapshot(t *testing.T) {
 	var saved Group
 	if err := a.DB.Preload("Routes").First(&saved, group.ID).Error; err != nil || jsonString(saved.Routes[0].Pricing) != jsonString(price) || !strings.Contains(saved.PriceSyncError, "账户配置或倍率已变化") {
 		t.Fatal("full sync overwrote a route with a superseded rate", err)
+	}
+}
+
+func TestGatewayGroupSwitchDuringFailedPriceSyncUsesUnknownCost(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	var failPrices atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/model-plaza":
+			if failPrices.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"groups":[{"id":8,"models":[{"name":"upstream-model","pricing":{"billing_mode":"token","input_price":0.000004,"output_price":0.00002}}]}]}}`)
+		case "/v1/chat/completions":
+			chatResponse(w)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	}))
+	defer server.Close()
+	balance := 10.0
+	account := Account{Name: "switching site", Kind: "sub2api", BaseURL: server.URL, AuthMode: "token", Token: a.seal("account-token"), Currency: "USD", IntervalSeconds: 300, Enabled: true, Status: "ok", Balance: &balance}
+	if err := a.DB.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	channel := createChannel(t, h, cookie, "switching channel", server.URL, "openai")
+	if err := a.DB.Model(&channel).Updates(map[string]any{"account_id": account.ID, "api_key": a.seal("sk-sync-test"), "upstream_key_id": 101, "custom_multiplier": 0.1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.First(&channel, channel.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	factor := 0.1
+	snapshot := rateSnapshot{Channels: map[uint]channelRate{channel.ID: {upstreamRate: upstreamRate{GroupID: "7", Group: "普通独立倍率组", Multiplier: &factor}, Identity: channelRateIdentity(channel)}}}
+	if err := a.DB.Model(&account).Update("rates", jsonString(snapshot)).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldPrice, reason := upstreamRoutePrice(account, channel, "upstream-model", accountPrices{"7": {"upstream-model": {Mode: "token", Source: account.Name, Model: "upstream-model", priceRates: priceRates{Input: intPointer(2_000_000), Output: intPointer(10_000_000)}}}})
+	if oldPrice == nil || reason != "" || oldPrice.hasIndependentRate() {
+		t.Fatalf("ordinary group name was confused with independent pricing: %+v %q", oldPrice, reason)
+	}
+	token := createGroup(t, h, cookie, []Channel{channel}, "priority")
+	if err := a.DB.Model(&Group{}).Where("name = ?", "my-model").Updates(map[string]any{"price_mode": "auto"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Model(&Route{}).Where("channel_id = ?", channel.ID).Update("pricing", jsonString(oldPrice)).Error; err != nil {
+		t.Fatal(err)
+	}
+	run := func(wantStatus string, wantCost int64) RequestLog {
+		t.Helper()
+		response := call(h, "POST", "/v1/chat/completions", `{"model":"my-model","messages":[{"role":"user","content":"hello"}]}`, token)
+		log := latestRequestForTest(t, a)
+		if response.Code != http.StatusOK || log.CostStatus != wantStatus || log.CostMicros != wantCost {
+			t.Fatalf("gateway cost after group switch: status=%d log=%+v body=%s", response.Code, log, response.Body.String())
+		}
+		return log
+	}
+	first := run("estimated", 70)
+	if first.CostDetail == nil || first.CostDetail.RateGroup != "普通独立倍率组" {
+		t.Fatalf("initial gateway request did not use group 7 snapshot: %+v", first)
+	}
+	snapshot.Channels[channel.ID] = channelRate{upstreamRate: upstreamRate{GroupID: "8", Group: "second", Multiplier: &factor}, Identity: channelRateIdentity(channel)}
+	account.Rates = jsonString(snapshot)
+	if err := a.DB.Model(&account).Update("rates", account.Rates).Error; err != nil {
+		t.Fatal(err)
+	}
+	run("unknown", 0)
+	failPrices.Store(true)
+	if err := a.syncAccountRatePrices(context.Background(), account); err == nil {
+		t.Fatal("failed model price refresh was accepted")
+	}
+	failedSync := run("unknown", 0)
+	if !strings.Contains(failedSync.CostWarning, "上游分组") {
+		t.Fatalf("failed refresh did not block stale group 7 price: %+v", failedSync)
+	}
+	failPrices.Store(false)
+	if err := a.syncAccountRatePrices(context.Background(), account); err != nil {
+		t.Fatal("retry price refresh", err)
+	}
+	refreshed := run("estimated", 140)
+	if refreshed.CostDetail == nil || refreshed.CostDetail.RateGroup != "second" {
+		t.Fatalf("gateway did not adopt refreshed group 8 price: %+v", refreshed)
+	}
+	snapshot.Channels = map[uint]channelRate{}
+	account.Rates = jsonString(snapshot)
+	if err := a.DB.Model(&account).Update("rates", account.Rates).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.syncAccountRatePrices(context.Background(), account); err != nil {
+		t.Fatal("unmatched rate snapshot sync", err)
+	}
+	missing := run("unknown", 0)
+	if !strings.Contains(missing.CostWarning, "倍率") && !strings.Contains(missing.CostWarning, "分组") {
+		t.Fatalf("unmatched current rate used prior baked site price: %+v", missing)
 	}
 }

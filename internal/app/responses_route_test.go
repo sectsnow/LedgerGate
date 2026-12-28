@@ -88,9 +88,7 @@ func TestResponsesRouteWriteFailureDoesNotReplayCompletedRequest(t *testing.T) {
 	defer backup.Close()
 	channels := []Channel{createChannel(t, h, cookie, "first", primary.URL, "responses"), createChannel(t, h, cookie, "backup", backup.URL, "responses")}
 	token := createGroup(t, h, cookie, channels, "weighted")
-	if err := a.DB.Model(&Setting{}).Where("id = ?", 1).Update("stream_idle_seconds", 1).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"stream_idle_seconds": 1})
 	err := a.DB.Callback().Create().Before("gorm:create").Register("test:fail_responses_route", func(tx *gorm.DB) {
 		if tx.Statement.Table != "responses_routes" {
 			return

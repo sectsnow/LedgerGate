@@ -290,35 +290,31 @@ func inspectEventValue(event sseEvent, protocol string, result *completion, conv
 		}
 		return deltas, false, nil
 	}
+	if convert {
+		if text := result.responseTextDelta(kind, body); text != "" {
+			deltas = append(deltas, streamDelta{Text: text})
+		}
+	}
 	switch kind {
 	case "response.created":
 		response := obj(body["response"])
 		result.ID = str(response["id"])
 		result.ConversationID = responseConversationID(response["conversation"])
-	case "response.output_text.delta":
-		if convert {
-			deltas = append(deltas, streamDelta{Text: str(body["delta"])})
-		}
-	case "response.output_item.added":
-		if str(obj(body["item"])["type"]) == "function_call" {
-			result.Finish = "tool_calls"
-		}
-		if !convert {
-			break
-		}
+	case "response.output_item.added", "response.output_item.done":
 		item := obj(body["item"])
-		switch str(item["type"]) {
-		case "function_call":
-			deltas = append(deltas, streamDelta{Index: int(integer(body["output_index"])), Tool: &toolCall{ID: str(item["call_id"]), Name: str(item["name"]), Arguments: str(item["arguments"])}})
-		case "message":
-		default:
+		if str(item["type"]) == "function_call" {
+			result.Finish = "tool_calls"
+			if convert {
+				return result.responseToolDelta(deltas, int(integer(body["output_index"])), item, true)
+			}
+		} else if convert && kind == "response.output_item.added" && str(item["type"]) != "message" {
 			return nil, false, responseProcessingError("Responses 输出类型暂不支持跨协议转换")
 		}
-	case "response.function_call_arguments.delta":
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 		if convert {
-			deltas = append(deltas, streamDelta{Index: int(integer(body["output_index"])), Tool: &toolCall{Arguments: str(body["delta"])}})
+			return result.responseToolDelta(deltas, int(integer(body["output_index"])), body, kind == "response.function_call_arguments.done")
 		}
-	case "response.completed", "response.incomplete":
+	case "response.completed", "response.incomplete", "response.done":
 		response := obj(body["response"])
 		if id := str(response["id"]); id != "" {
 			result.ID = id
@@ -331,9 +327,147 @@ func inspectEventValue(event sseEvent, protocol string, result *completion, conv
 			return nil, false, errors.New("Responses 完成事件报告错误")
 		}
 		result.captureResponsesEnd(response, kind == "response.incomplete")
+		if convert {
+			for index, raw := range array(response["output"]) {
+				item := obj(raw)
+				if str(item["type"]) == "function_call" {
+					var err error
+					deltas, _, err = result.responseToolDelta(deltas, index, item, true)
+					if err != nil {
+						return nil, false, err
+					}
+				}
+			}
+			for _, tool := range result.responseTools {
+				if !tool.started {
+					return nil, false, responseProcessingError("上游工具调用缺少 ID 或名称")
+				}
+			}
+		}
 		return deltas, true, nil
 	}
 	return deltas, false, nil
+}
+
+type responseToolState struct {
+	id, name, itemID string
+	arguments        strings.Builder
+	started          bool
+}
+
+// Responses 的 item_id 和 call_id 不等价，尾帧可能仅提供其中一个。
+func (result *completion) responseToolDelta(deltas []streamDelta, index int, item object, snapshot bool) ([]streamDelta, bool, error) {
+	if result.responseTools == nil {
+		result.responseTools = make(map[int]*responseToolState)
+	}
+	id, itemID := str(item["call_id"]), str(item["item_id"])
+	if str(item["type"]) == "function_call" {
+		itemID = str(item["id"])
+	}
+	tool := result.responseTools[index]
+	if (id != "" && (tool == nil || tool.id != id)) || (itemID != "" && (tool == nil || tool.itemID != itemID)) {
+		for previous, current := range result.responseTools {
+			if id != "" && id == current.id || itemID != "" && itemID == current.itemID {
+				index, tool = previous, current
+				break
+			}
+		}
+	}
+	if tool == nil {
+		tool = &responseToolState{}
+		result.responseTools[index] = tool
+	} else if id != "" && tool.id != "" && id != tool.id || itemID != "" && tool.itemID != "" && itemID != tool.itemID {
+		return nil, false, responseProcessingError("上游工具调用标识冲突")
+	}
+	if id != "" {
+		tool.id = id
+	}
+	if itemID != "" {
+		tool.itemID = itemID
+	}
+	if name := str(item["name"]); name != "" {
+		tool.name = name
+	}
+	arguments := str(item["delta"])
+	if snapshot {
+		var ok bool
+		arguments, ok = strings.CutPrefix(str(item["arguments"]), tool.arguments.String())
+		if !ok {
+			arguments = ""
+		}
+	}
+	if tool.arguments.Len()+len(arguments) > 4<<20 {
+		return nil, false, responseProcessingError("工具参数超过 4 MiB")
+	}
+	tool.arguments.WriteString(arguments)
+	if tool.id == "" || tool.name == "" || tool.started && arguments == "" {
+		return deltas, false, nil
+	}
+	if !tool.started {
+		tool.started = true
+		arguments = tool.arguments.String()
+	}
+	return append(deltas, streamDelta{Index: index, Tool: &toolCall{ID: tool.id, Name: tool.name, Arguments: arguments}}), false, nil
+}
+
+// 同一段内容可能依次出现在增量、段落、消息和最终快照中，只补发尚未输出的后缀。
+func (result *completion) responseTextDelta(kind string, body object) string {
+	var delta strings.Builder
+	emit := func(output, content int64, text string, snapshot bool) {
+		if text == "" {
+			return
+		}
+		if result.responseParts == nil {
+			result.responseParts = make(map[[2]int64]*strings.Builder)
+		}
+		key := [2]int64{output, content}
+		part := result.responseParts[key]
+		if part == nil {
+			part = &strings.Builder{}
+			result.responseParts[key] = part
+		}
+		if snapshot {
+			var ok bool
+			text, ok = strings.CutPrefix(text, part.String())
+			if !ok {
+				return
+			}
+		}
+		part.WriteString(text)
+		delta.WriteString(text)
+	}
+	partText := func(part object) string {
+		switch str(part["type"]) {
+		case "output_text":
+			return str(part["text"])
+		case "refusal":
+			return str(part["refusal"])
+		}
+		return ""
+	}
+	message := func(index int64, item object) {
+		for i, raw := range array(item["content"]) {
+			emit(index, int64(i), partText(obj(raw)), true)
+		}
+	}
+	output, content := integer(body["output_index"]), integer(body["content_index"])
+	switch kind {
+	case "response.output_text.delta", "response.refusal.delta":
+		emit(output, content, str(body["delta"]), false)
+	case "response.output_text.done":
+		emit(output, content, str(body["text"]), true)
+	case "response.refusal.done":
+		emit(output, content, str(body["refusal"]), true)
+	case "response.content_part.done":
+		emit(output, content, partText(obj(body["part"])), true)
+	case "response.output_item.done":
+		message(output, obj(body["item"]))
+	case "response.completed", "response.incomplete", "response.done":
+		for i, raw := range array(obj(body["response"])["output"]) {
+			message(int64(i), obj(raw))
+		}
+	}
+	return delta.String()
 }
 
 func writeFrame(writer io.Writer, event, data string) error {
@@ -402,7 +536,6 @@ func (s *streamWriter) start(result completion) error {
 		return s.send("", s.chunk(object{"role": "assistant", "content": ""}, nil))
 	case "anthropic":
 		usage := result.usageBody("anthropic")
-		usage["output_tokens"] = 0
 		return s.send("message_start", object{"message": object{"id": s.id, "type": "message", "role": "assistant", "model": s.model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}})
 	default:
 		response, _ := completionBody(completion{ID: s.id}, "responses", s.model)

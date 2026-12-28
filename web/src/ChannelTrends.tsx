@@ -4,7 +4,7 @@ export type Channel = {
   longest_failure_streak: number; hourly_attempts: number[]; hourly_failures: number[];
 };
 
-export type ChannelReport = { coverage_days: number; truncated: boolean; coverage: string; channels: Channel[] };
+export type ChannelReport = { data_warning?: string; coverage_days: number; truncated: boolean; coverage: string; channels: Channel[] };
 
 function peakHour(channel: Channel) {
   const count = Math.max(0, ...channel.hourly_attempts);

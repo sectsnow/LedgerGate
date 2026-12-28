@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronRight, Pencil, Plus, RefreshCw, SearchX, Trash2, Unplug } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, ChevronRight, Pencil, Plus, RefreshCw, SearchX, Trash2, Unplug } from "lucide-react";
 import { api, channelEnabled, protocolNames, type Account, type AccountRow, type Channel, type ChannelBatchInput, type ChannelBatchResult, type ChannelRow, type Data, type UpstreamRate } from "./api";
 import ChannelBatch, { ChannelSelection } from "./ChannelBatch";
 import ChannelModelEditor, { channelModelNames } from "./ChannelModelEditor";
 import ChannelModelSync from "./ChannelModelSync";
+import { expectedChannelRouteGroups, previewChannelRouteOrder, type ChannelRouteOrderDirection, type ChannelRouteOrderPreview } from "./channelRouteOrder";
 import { channelModelChanges } from "./channelModels";
 import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
 import { Switch } from "./ui/switch";
@@ -34,6 +35,12 @@ export function Channels({
   const [selected, setSelected] = useState<number[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [syncing, setSyncing] = useState<Channel[] | null>(null);
+  const [routeOrder, setRouteOrder] = useState<{
+    channel: Channel;
+    direction: ChannelRouteOrderDirection;
+    preview: ChannelRouteOrderPreview;
+  } | null>(null);
+  const [selectManual, setSelectManual] = useState(false);
   const [toggleError, setToggleError] = useState("");
   async function toggleChannel(channel: Channel) {
     setBatchBusy(true);
@@ -132,12 +139,53 @@ export function Channels({
   const selectedChannels = scoped
     .filter((row) => selected.includes(row.channel.id))
     .map((row) => row.channel);
+  const routeChannelIDs = new Set(data.groups.flatMap((group) => group.routes.map((route) => route.channel_id)));
+  const routeOrderPreview = routeOrder?.preview;
+  const orderChannelAvailable = routeOrder
+    ? channelEnabled(data.channels.find((row) => row.channel.id === routeOrder.channel.id))
+    : false;
+  const switchableManualModels = routeOrderPreview && orderChannelAvailable
+    ? routeOrderPreview.manualModels - routeOrderPreview.selectedManualModels
+    : 0;
   function toggleSelection(ids: number[], checked: boolean) {
     setSelected((previous) =>
       checked
         ? [...new Set([...previous, ...ids])]
         : previous.filter((id) => !ids.includes(id)),
     );
+  }
+  function openRouteOrder(channel: Channel, direction: ChannelRouteOrderDirection) {
+    setSelectManual(false);
+    setRouteOrder({ channel, direction, preview: previewChannelRouteOrder(data.groups, channel.id, direction) });
+  }
+  async function applyRouteOrder() {
+    if (!routeOrder || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const result = await api<{
+        model_count: number;
+        reordered_models: number;
+        moved_routes: number;
+        selected_models: number;
+        unavailable_manual_models: number;
+      }>(`/channels/${routeOrder.channel.id}/routes/order`, "PATCH", {
+        direction: routeOrder.direction,
+        select_manual: routeOrder.direction === "top" && selectManual,
+        expected_groups: expectedChannelRouteGroups(routeOrder.preview.groups, routeOrder.channel.id),
+      });
+      const parts = [
+        `${routeOrder.direction === "top" ? "置顶" : "置底"}完成，${result.model_count} 个关联模型中有 ${result.reordered_models} 个调整顺序，${result.moved_routes} 条路由位置变化`,
+      ];
+      if (routeOrder.direction === "top" && selectManual) {
+        parts.push(`手动切换 ${result.selected_models} 个模型`);
+        if (result.unavailable_manual_models > 0) {
+          parts.push(`${result.unavailable_manual_models} 个模型因渠道或账户不可用而未切换`);
+        }
+      }
+      await run(() => Promise.resolve(), parts.join("；"));
+    } finally {
+      setBatchBusy(false);
+    }
   }
   return (
     <>
@@ -269,6 +317,7 @@ export function Channels({
               {group.rows.length ? (
                 <ChannelTable
                   rows={group.rows}
+                  routeChannelIDs={routeChannelIDs}
                   edit={edit}
                   sync={(channel) => setSyncing([channel])}
                   toggle={toggleChannel}
@@ -278,6 +327,7 @@ export function Channels({
                   selectionLabel={`选择${group.account?.name || "直连供应商"}的全部渠道`}
                   select={toggleSelection}
                   remove={setDeleting}
+                  order={openRouteOrder}
                 />
               ) : (
                 <Empty
@@ -330,6 +380,51 @@ export function Channels({
           )}
         </ConfirmDialog>
       )}
+      {routeOrder && routeOrderPreview && (
+        <ConfirmDialog
+          title={routeOrder.direction === "top" ? "全部模型路由置顶" : "全部模型路由置底"}
+          confirmLabel={routeOrder.direction === "top" ? "确认置顶路由" : "确认置底路由"}
+          destructive={false}
+          disabled={batchBusy || routeOrderPreview.modelCount === 0 || (
+            routeOrderPreview.reorderedModels === 0 &&
+            !(routeOrder.direction === "top" && selectManual && switchableManualModels > 0)
+          )}
+          close={() => setRouteOrder(null)}
+          onConfirm={applyRouteOrder}
+        >
+          <div className="channel-route-order-confirm">
+            <p><strong>渠道</strong> {routeOrder.channel.name}</p>
+            <p>
+              已关联 {routeOrderPreview.modelCount} 个模型，需调整 {routeOrderPreview.reorderedModels} 个，
+              已在目标位置 {routeOrderPreview.unchangedModels} 个。
+            </p>
+            <p>预计改变 {routeOrderPreview.movedRoutes} 条路由的位置。</p>
+            {routeOrderPreview.priorityModels > 0 && <p>优先模式将调整故障切换顺序。</p>}
+            {routeOrderPreview.weightedModels > 0 && <p className="form-error">加权模式将按新顺序重算权重，可能改变各路由的分配概率。</p>}
+            {routeOrderPreview.reorderedManualModels > 0 && <p>手动模式将调整列表显示顺序{!(routeOrder.direction === "top" && selectManual) && "，当前手选保持不变"}。</p>}
+            {routeOrderPreview.modelCount > 0 && routeOrderPreview.reorderedModels === 0 && <p>关联路由均已在目标位置，无需调整顺序。</p>}
+            {routeOrder.direction === "top" && (
+              <div className="channel-route-order-manual">
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={selectManual}
+                    disabled={batchBusy || routeOrderPreview.manualModels === 0 || !orderChannelAvailable}
+                    onChange={(event) => setSelectManual(event.target.checked)}
+                  />
+                  同时将手动模式的模型切换至该渠道
+                </label>
+                {!orderChannelAvailable
+                  ? <small>渠道或所属账户不可用，无法切换手动路由。</small>
+                  : routeOrderPreview.manualModels === 0
+                    ? <small>没有关联手动模式模型。</small>
+                    : <small>当前有 {switchableManualModels} 个模型可切换，已选中该渠道的模型会保持原选择。</small>}
+              </div>
+            )}
+            {routeOrderPreview.modelCount === 0 && <p className="form-error">该渠道没有关联模型路由。</p>}
+          </div>
+        </ConfirmDialog>
+      )}
     </>
   );
 }
@@ -366,6 +461,7 @@ export function ChannelRate({ row }: { row?: ChannelRow }) {
 
 function ChannelTable({
   rows,
+  routeChannelIDs,
   edit,
   sync,
   toggle,
@@ -375,8 +471,10 @@ function ChannelTable({
   busy,
   selectionLabel,
   select,
+  order,
 }: {
   rows: ChannelRow[];
+  routeChannelIDs: Set<number>;
   edit: (row: ChannelRow, showModels?: boolean) => void;
   sync: (channel: Channel) => void;
   toggle: (channel: Channel) => Promise<void>;
@@ -386,6 +484,7 @@ function ChannelTable({
   busy: boolean;
   selectionLabel: string;
   select: (ids: number[], checked: boolean) => void;
+  order: (channel: Channel, direction: ChannelRouteOrderDirection) => void;
 }) {
   return (
     <div className="table-scroll channel-table-scroll">
@@ -419,6 +518,7 @@ function ChannelTable({
         <tbody>
           {rows.map((row) => {
             const channel = row.channel;
+            const hasRoutes = routeChannelIDs.has(channel.id);
             const cooling = new Date(row.cooldown_until).getTime() > Date.now();
             const models = channelModelNames(channel.models);
             const changes = channelModelChanges(channel);
@@ -516,8 +616,31 @@ function ChannelTable({
                   )}
                 </td>
                 <td>
-                  <div className="inline-actions">
+                  <div className="inline-actions channel-route-order-actions">
                     <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`将 ${channel.name} 的全部模型路由置顶`}
+                      aria-haspopup="dialog"
+                      title={hasRoutes ? "全部模型路由置顶" : "该渠道没有关联模型路由"}
+                      disabled={busy || !hasRoutes}
+                      onClick={() => order(channel, "top")}
+                    >
+                      <ArrowUpToLine size={16} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={`将 ${channel.name} 的全部模型路由置底`}
+                      aria-haspopup="dialog"
+                      title={hasRoutes ? "全部模型路由置底" : "该渠道没有关联模型路由"}
+                      disabled={busy || !hasRoutes}
+                      onClick={() => order(channel, "bottom")}
+                    >
+                      <ArrowDownToLine size={16} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
                       className="icon-button"
                       aria-label={`编辑 ${channel.name}`}
                       disabled={busy}
@@ -526,6 +649,7 @@ function ChannelTable({
                       <Pencil size={16} />
                     </button>
                     <button
+                      type="button"
                       className="icon-button danger"
                       aria-label={`删除 ${channel.name}`}
                       disabled={busy}
@@ -534,6 +658,7 @@ function ChannelTable({
                       <Trash2 size={16} />
                     </button>
                   </div>
+                  {!hasRoutes && <small className="table-sub">暂无关联模型路由</small>}
                 </td>
               </tr>
             );

@@ -234,6 +234,10 @@ func (t *requestTrace) payload() requestPayload {
 }
 
 func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
+	return a.finishRequestTraceWithOptions(t, log, nil)
+}
+
+func (a *App) finishRequestTraceWithOptions(t *requestTrace, log *RequestLog, options *RuntimeOptions) error {
 	now := time.Now()
 	if log.RequestID == "" {
 		log.RequestID = "req_" + randomToken()[:20]
@@ -254,7 +258,10 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 	log.FirstByteMS = t.log.FirstByteMS
 	t.log = *log
 	t.mu.Unlock()
-	options := a.runtimeOptions()
+	if options == nil {
+		current := a.runtimeOptions()
+		options = &current
+	}
 	err := a.commitCoreAccounting(context.Background(), log, payload.Attempts)
 	if err != nil {
 		if queueErr := a.enqueueAccountingRetry(*log, payload.Attempts); queueErr != nil {
@@ -262,16 +269,50 @@ func (a *App) finishRequestTrace(t *requestTrace, log *RequestLog) error {
 		}
 		slog.Error("请求统计保存失败", "request_id", log.RequestID, "error", err)
 		a.recordAccountingFailure(log.RequestID, "用量和预算保存失败", true)
-	} else if analysisErr := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := recordRoutingQuality(tx, log, payload); err != nil {
-			return err
+	}
+	var analysisErr, summaryErr error
+	analysisAttempted := err == nil
+	a.summaryMu.Lock()
+	transactionErr := a.DB.Transaction(func(tx *gorm.DB) error {
+		if analysisAttempted {
+			analysisErr = tx.Transaction(func(analysisTx *gorm.DB) error {
+				if err := recordRoutingQuality(analysisTx, log, payload); err != nil {
+					return err
+				}
+				return recordRequestInsights(analysisTx, &finalAttempt, payload)
+			})
 		}
-		return recordRequestInsights(tx, &finalAttempt, payload)
-	}); analysisErr != nil {
+		summaryErr = tx.Transaction(func(summaryTx *gorm.DB) error {
+			if err := saveRequestSummary(summaryTx, *log, &finalAttempt, payload, *options); err != nil {
+				return err
+			}
+			if a.summaryCount+1 > int64(requestSummaryLimit(*options)) {
+				return trimRequestSummaryLimit(summaryTx, options.RequestDigestLimit)
+			}
+			return nil
+		})
+		return nil
+	})
+	if transactionErr != nil {
+		if analysisAttempted && analysisErr == nil {
+			analysisErr = transactionErr
+		}
+		if summaryErr == nil {
+			summaryErr = transactionErr
+		}
+	} else if summaryErr == nil {
+		if a.summaryCount+1 > int64(requestSummaryLimit(*options)) {
+			a.summaryCount = int64(requestSummaryLimit(*options))
+		} else {
+			a.summaryCount++
+		}
+	}
+	a.summaryMu.Unlock()
+	if analysisErr != nil {
 		slog.Error("请求分析保存失败，用量与预算已保存", "request_id", log.RequestID, "error", analysisErr)
 		a.recordAccountingFailure(log.RequestID, "请求分析保存失败", false)
 	}
-	if summaryErr := a.DB.Transaction(func(tx *gorm.DB) error { return saveRequestSummary(tx, *log, &finalAttempt, payload, options) }); summaryErr != nil {
+	if summaryErr != nil {
 		slog.Error("请求摘要保存失败", "request_id", log.RequestID, "error", summaryErr)
 		a.recordAccountingFailure(log.RequestID, "请求摘要保存失败", false)
 	}

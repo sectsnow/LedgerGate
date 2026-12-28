@@ -96,5 +96,7 @@ func (a *App) priceCollectionOutcome(account Account, status, message string, ev
 	})
 	if err != nil {
 		slog.Warn("报价采集状态保存失败", "account_id", account.ID, "error", err)
+	} else {
+		a.invalidateGatewayConfig()
 	}
 }

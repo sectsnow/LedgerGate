@@ -52,7 +52,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if err := backup.RestoreReader(archive, strings.TrimSpace(string(password)), *destination); err != nil {
+		passphrase, newline := strings.CutSuffix(string(password), "\n")
+		if newline {
+			passphrase = strings.TrimSuffix(passphrase, "\r")
+		}
+		if err := backup.RestoreReader(archive, passphrase, *destination); err != nil {
 			return err
 		}
 		fmt.Println("备份已校验并恢复到新目录：" + *destination)

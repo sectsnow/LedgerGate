@@ -13,18 +13,33 @@ var errRouteOrderChanged = errors.New("模型路由已更新，请刷新后重�
 var errGroupRoutesChanged = errors.New("模型路由已更新，请刷新后重新打开编辑")
 
 type routeOrderEntry struct {
-	ID       uint `json:"id"`
-	Priority int  `json:"priority"`
-	Weight   int  `json:"weight"`
+	ID        uint   `json:"id"`
+	ChannelID uint   `json:"channel_id"`
+	Model     string `json:"model"`
+	Priority  int    `json:"priority"`
+	Weight    int    `json:"weight"`
 }
 
 func groupEditRevision(group Group) string {
 	routes := make([]routeOrderEntry, 0, len(group.Routes))
 	for _, route := range group.Routes {
-		routes = append(routes, routeOrderEntry{ID: route.ID, Priority: route.Priority, Weight: route.Weight})
+		routes = append(routes, routeOrderEntry{ID: route.ID, ChannelID: route.ChannelID, Model: route.Model, Priority: route.Priority, Weight: route.Weight})
 	}
 	slices.SortFunc(routes, func(a, b routeOrderEntry) int { return cmp.Compare(a.ID, b.ID) })
 	return digest(jsonString(object{"group_id": group.ID, "strategy": group.Strategy, "active_route_id": group.ActiveRouteID, "routes": routes}))
+}
+
+func saveRouteOrder(tx *gorm.DB, group Group, routeIDs []uint) error {
+	for index, routeID := range routeIDs {
+		updates := map[string]any{"priority": index}
+		if group.Strategy == "weighted" {
+			updates["weight"] = len(routeIDs) - index
+		}
+		if err := tx.Model(&Route{}).Where("id = ? AND group_id = ?", routeID, group.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) reorderGroupRoutes(c *gin.Context) {
@@ -67,20 +82,12 @@ func (a *App) reorderGroupRoutes(c *gin.Context) {
 		}
 		for _, route := range group.Routes {
 			entry, exists := expected[route.ID]
-			if !exists || entry.Priority != route.Priority || entry.Weight != route.Weight {
+			if !exists || entry.Priority != route.Priority || entry.Weight != route.Weight ||
+				(entry.ChannelID != 0 && entry.ChannelID != route.ChannelID) || (entry.Model != "" && entry.Model != route.Model) {
 				return errRouteOrderChanged
 			}
 		}
-		for index, routeID := range input.RouteIDs {
-			updates := map[string]any{"priority": index}
-			if group.Strategy == "weighted" {
-				updates["weight"] = len(input.RouteIDs) - index
-			}
-			if err := tx.Model(&Route{}).Where("id = ? AND group_id = ?", routeID, id).Updates(updates).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return saveRouteOrder(tx, group, input.RouteIDs)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		fail(c, 404, "模型路由不存在")
@@ -94,6 +101,7 @@ func (a *App) reorderGroupRoutes(c *gin.Context) {
 		fail(c, 500, "保存路由顺序失败，原顺序已保留")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	delete(a.groupRouting, id)
 	for routeID := range seen {

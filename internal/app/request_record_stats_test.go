@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -24,9 +25,12 @@ func TestRequestRecordStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	summaries := []RequestSummary{
-		{ID: 100, CreatedAt: now, Data: jsonString(object{"request": RequestLog{Protocol: "openai", InputTokens: 100, OutputTokens: 25}})},
-		{ID: 101, CreatedAt: now, Data: jsonString(object{"request": RequestLog{Protocol: "openai"}})},
-		{ID: 102, CreatedAt: now, Data: jsonString(object{"request": RequestLog{Protocol: "anthropic", InputTokens: 12, OutputTokens: 6}})},
+		{ID: 100, CreatedAt: now, MetadataVersion: 2, Protocol: "openai", InputTokens: 100, OutputTokens: 25, CostMicros: 250, CostStatus: "known", Data: `{"request":{"protocol":"openai","input_tokens":100,"output_tokens":25,"cost_micros":250,"cost_status":"known"}}`},
+		{ID: 101, CreatedAt: now, MetadataVersion: 2, Protocol: "openai", CostStatus: "unknown", Data: `{"request":{"protocol":"openai","cost_status":"unknown"}}`},
+		{ID: 102, CreatedAt: now, Data: `{"request":{"protocol":"anthropic","input_tokens":12,"output_tokens":6,"cost_micros":60,"cost_status":"partial"}}`},
+		{ID: 103, CreatedAt: now, MetadataVersion: 1, Protocol: "openai", Data: "{"},
+		{ID: 104, CreatedAt: now, MetadataVersion: 2, Protocol: "openai", InputTokens: 800, Data: "{"},
+		{ID: 105, CreatedAt: now, Data: `{"request":{"protocol":"openai","input_tokens":"invalid"}}`},
 	}
 	if err := a.DB.Create(&summaries).Error; err != nil {
 		t.Fatal(err)
@@ -50,6 +54,7 @@ func TestRequestRecordStats(t *testing.T) {
 		Protocols              []requestRecordDistribution `json:"protocols"`
 		ProtocolsRetentionDays int                         `json:"protocols_retention_days"`
 		ProtocolsLimit         int                         `json:"protocols_limit"`
+		DataWarning            string                      `json:"data_warning"`
 	}) {
 		t.Helper()
 		response := call(router, "GET", "/api/request-record-stats?range="+period, "", cookie)
@@ -59,7 +64,7 @@ func TestRequestRecordStats(t *testing.T) {
 		return result
 	}
 	hourly := read("24h")
-	if hourly.Start != hour-23*3600 || hourly.Step != 3600 || hourly.Buckets != 24 || len(hourly.Series) != 1 || len(hourly.Models) != 1 || len(hourly.Channels) != 2 || len(hourly.Protocols) != 2 || hourly.ProtocolsRetentionDays != 7 || hourly.ProtocolsLimit != 5000 {
+	if hourly.Start != hour-23*3600 || hourly.Step != 3600 || hourly.Buckets != 24 || len(hourly.Series) != 1 || len(hourly.Models) != 1 || len(hourly.Channels) != 2 || len(hourly.Protocols) != 2 || hourly.ProtocolsRetentionDays != 7 || hourly.ProtocolsLimit != 5000 || hourly.DataWarning != "部分历史摘要损坏，已跳过 3 条" {
 		t.Fatalf("unexpected hourly grouping: %+v", hourly)
 	}
 	point := hourly.Series[0]
@@ -67,7 +72,7 @@ func TestRequestRecordStats(t *testing.T) {
 	if point != want || hourly.Models[0].Requests != 3 || hourly.Models[0].Tokens != 150 {
 		t.Fatalf("unexpected hourly totals: %+v, model %+v", point, hourly.Models[0])
 	}
-	if hourly.Protocols[0].ID != "openai" || hourly.Protocols[0].Requests != 2 || hourly.Protocols[0].Tokens != 125 {
+	if hourly.Protocols[0].ID != "openai" || hourly.Protocols[0].Requests != 2 || hourly.Protocols[0].Tokens != 125 || hourly.Protocols[0].CostMicros != 250 || hourly.Protocols[0].CostUnknownRequests != 1 {
 		t.Fatalf("unexpected protocol distribution: %+v", hourly.Protocols)
 	}
 	daily := read("7d")
@@ -99,9 +104,7 @@ func TestRequestRecordStats(t *testing.T) {
 			t.Fatalf("invalid range %q: %d", query, response.Code)
 		}
 	}
-	if err := a.DB.Model(&Setting{ID: 1}).Update("request_summary_retention_days", 7).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"request_summary_retention_days": 7})
 	if limited := read("30d"); limited.Start != daily.Start || limited.Buckets != 7 || len(limited.Series) != 2 {
 		t.Fatalf("unexpected retention limit: %+v", limited)
 	}
@@ -175,5 +178,46 @@ func TestRequestRecordStatsIncludesDistributionCandidatesBeyondTokenTopFive(t *t
 	}
 	if len(result.Models) != 6 || result.Models[5].ID != "model-6" || len(result.Channels) != 6 || result.Channels[5].ID != "6" {
 		t.Fatalf("cost-leading candidates were omitted: models=%+v channels=%+v", result.Models, result.Channels)
+	}
+}
+
+func TestRequestRecordStatsProtocolLimitKeepsTokenOrdering(t *testing.T) {
+	a := testApp(t)
+	router := a.Router()
+	cookie := loginForTest(t, router)
+	now := time.Now()
+	rows := []RequestSummary{
+		{ID: 1, CreatedAt: now, MetadataVersion: 2, Protocol: "low", InputTokens: 1, Data: `{"request":{"protocol":"low","input_tokens":1}}`},
+		{ID: 2, CreatedAt: now, MetadataVersion: 2, Protocol: "high", InputTokens: 20, Data: `{"request":{"protocol":"high","input_tokens":20}}`},
+		{ID: 3, CreatedAt: now, MetadataVersion: 2, Protocol: "middle", InputTokens: 10, Data: `{"request":{"protocol":"middle","input_tokens":10}}`},
+	}
+	if err := a.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	updateRuntimeSettingForTest(t, a, object{"request_digest_limit": 2})
+	response := call(router, "GET", "/api/request-record-stats?range=24h", "", cookie)
+	var result struct {
+		Protocols []requestRecordDistribution `json:"protocols"`
+		Limit     int                         `json:"protocols_limit"`
+	}
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Limit != 2 || len(result.Protocols) != 2 || result.Protocols[0].ID != "high" || result.Protocols[1].ID != "middle" {
+		t.Fatalf("protocol limit/order changed: %d %s %+v", response.Code, response.Body.String(), result)
+	}
+}
+
+func TestRequestProtocolDistributionPreservesIntegerTotals(t *testing.T) {
+	a := testApp(t)
+	now := time.Now()
+	rows := []RequestSummary{
+		{ID: 1, CreatedAt: now, Data: `{"request":{"input_tokens":9223372036854775807,"output_tokens":1,"cost_micros":9223372036854775807,"cost_status":"unknown"}}`},
+		{ID: 2, CreatedAt: now, Data: `{"request":{"cost_micros":2,"cost_status":"partial"}}`},
+	}
+	if err := a.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, corrupt, err := requestProtocolDistribution(a.DB, now.Add(-time.Hour), now.Add(time.Hour), 2)
+	want := requestRecordDistribution{ID: "unknown", Name: "unknown", Requests: 2, Tokens: math.MinInt64, CostMicros: math.MinInt64 + 1, CostUnknownRequests: 1, CostPartialRequests: 1}
+	if err != nil || corrupt != 0 || len(got) != 1 || got[0] != want {
+		t.Fatalf("unexpected distribution: %+v, corrupt=%d, err=%v", got, corrupt, err)
 	}
 }

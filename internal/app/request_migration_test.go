@@ -26,9 +26,7 @@ func seedLegacyRequest(t *testing.T, a *App, at time.Time) RequestLog {
 	if err := a.DB.Create(&RequestDetail{RequestLogID: log.ID, Payload: a.seal(`{"request_body":"old secret body"}`)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DB.Model(&Setting{}).Where("id=1").Update("request_history_migrated", false).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"request_history_migrated": false})
 	return log
 }
 
@@ -108,6 +106,55 @@ func TestRequestMigrationArchivesLegacyAndKeepsAccounting(t *testing.T) {
 	}
 	if plain, err := a.unseal(detail.Payload); err != nil || !strings.Contains(plain, "old secret body") {
 		t.Fatal("archive body cannot be recovered", err)
+	}
+}
+
+func TestRequestSummaryMetadataMigrationBackfillsLegacyRows(t *testing.T) {
+	config := Config{DataDir: t.TempDir(), AdminPassword: "test-password-12345", testMode: true}
+	if _, err := readOrCreate(filepath.Join(config.DataDir, "master.key"), 32); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(sqlite.Open(filepath.Join(config.DataDir, "ledgergate.db")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE request_summaries (id integer PRIMARY KEY, request_id text, client_ip text NOT NULL DEFAULT '', model text,
+		channel_name text, key_name text, state text, created_at datetime, data text)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	log := RequestLog{ID: 1, RequestID: "legacy-id", ClientIP: "192.0.2.8", Model: "legacy-model", UpstreamModel: "upstream-model",
+		ChannelName: "legacy-channel", AccountName: "legacy-account", KeyName: "legacy-key", Protocol: "openai", Error: "legacy-error", Stream: true, CreatedAt: time.Now()}
+	data := jsonString(object{"request": log})
+	if err := db.Exec(`INSERT INTO request_summaries (id, request_id, created_at, data) VALUES (1, ?, ?, ?), (2, 'broken', ?, '{')`,
+		log.RequestID, log.CreatedAt, data, log.CreatedAt.AddDate(0, 0, -30)).Error; err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		a, err := Open(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved RequestSummary
+		if err := a.DB.First(&saved, log.ID).Error; err != nil || saved.MetadataVersion != 2 || saved.Data != data || saved.RequestID != log.RequestID ||
+			saved.ClientIP != log.ClientIP || saved.Model != log.Model || saved.UpstreamModel != log.UpstreamModel || saved.AccountName != log.AccountName ||
+			saved.KeyName != log.KeyName || saved.ChannelName != log.ChannelName || saved.Protocol != log.Protocol || saved.Error != log.Error || !saved.Stream {
+			t.Fatalf("legacy summary metadata lost: %+v err=%v", saved, err)
+		}
+		h := a.Router()
+		w := call(h, "GET", "/api/request-summaries?match=exact&channel=legacy-account&model=upstream-model", "", loginForTest(t, h))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), log.RequestID) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if err := a.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

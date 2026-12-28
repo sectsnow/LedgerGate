@@ -279,14 +279,10 @@ func TestGroupRoutingRetryStopsOnCancellationBudgetAndDisable(t *testing.T) {
 			token := createGroup(t, h, cookie, []Channel{primaryChannel, createChannel(t, h, cookie, "backup", backupServer.URL, "openai")}, "priority")
 			routingGroupForTest(t, a, &GroupRelayConfig{3, 1, 60, 300})
 			if mode == "budget" {
-				if err := a.DB.Model(&Setting{}).Where("id=1").Update("max_attempts", 1).Error; err != nil {
-					t.Fatal(err)
-				}
+				updateRuntimeSettingForTest(t, a, object{"max_attempts": 1})
 			}
 			if mode == "time" {
-				if err := a.DB.Model(&Setting{}).Where("id=1").Update("request_timeout_seconds", 1).Error; err != nil {
-					t.Fatal(err)
-				}
+				updateRuntimeSettingForTest(t, a, object{"request_timeout_seconds": 1})
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

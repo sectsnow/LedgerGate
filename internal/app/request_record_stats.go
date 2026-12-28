@@ -1,8 +1,6 @@
 package app
 
 import (
-	"encoding/json"
-	"sort"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +29,51 @@ type requestRecordDistribution struct {
 	CostPartialRequests int64  `json:"cost_partial_requests"`
 }
 
+func requestProtocolDistribution(db *gorm.DB, start, end time.Time, limit int) ([]requestRecordDistribution, int, error) {
+	window := summaryTimeRange(db.Model(&RequestSummary{}), start, end).
+		Select("id, data, metadata_version").Order("id DESC").Limit(limit)
+	var groups []struct {
+		Distribution requestRecordDistribution `gorm:"embedded"`
+		Valid        bool
+	}
+	// 单独聚合损坏行以保留警告，旧行的指标只在通过 JSON 校验后读取。
+	// 分半求和保留原 int64 加法的行为，避免 SQLite SUM 在极值处溢出报错。
+	err := db.Raw(`WITH checked AS MATERIALIZED (
+		SELECT id, CASE WHEN `+validSummaryRequest+` THEN
+			CASE WHEN metadata_version >= 2 THEN 1 ELSE (`+validLegacySummaryMetadata+`) END ELSE 0 END AS valid
+		FROM (?)
+	), metrics AS (
+		SELECT valid,
+			CASE WHEN NOT valid THEN '' WHEN metadata_version >= 2 THEN protocol ELSE json_extract(data, '$.request.protocol') END AS protocol,
+			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN input_tokens ELSE COALESCE(json_extract(data, '$.request.input_tokens'), 0) END AS input_tokens,
+			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN output_tokens ELSE COALESCE(json_extract(data, '$.request.output_tokens'), 0) END AS output_tokens,
+			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN cost_micros ELSE COALESCE(json_extract(data, '$.request.cost_micros'), 0) END AS cost_micros,
+			CASE WHEN NOT valid THEN '' WHEN metadata_version >= 2 THEN cost_status ELSE json_extract(data, '$.request.cost_status') END AS cost_status
+		FROM checked JOIN request_summaries USING (id)
+	), grouped AS (
+		SELECT valid, COALESCE(NULLIF(protocol, ''), 'unknown') AS id, COUNT(*) AS requests,
+			SUM(input_tokens >> 32) + SUM(output_tokens >> 32) AS token_high,
+			SUM(input_tokens & 0xffffffff) + SUM(output_tokens & 0xffffffff) AS token_low,
+			SUM(cost_micros >> 32) AS cost_high, SUM(cost_micros & 0xffffffff) AS cost_low,
+			SUM(CASE WHEN cost_status = 'unknown' THEN 1 ELSE 0 END) AS cost_unknown_requests,
+			SUM(CASE WHEN cost_status = 'partial' THEN 1 ELSE 0 END) AS cost_partial_requests
+		FROM metrics GROUP BY valid, COALESCE(NULLIF(protocol, ''), 'unknown')
+	)
+	SELECT valid, id, id AS name, requests, ((token_high + (token_low >> 32)) << 32) | (token_low & 0xffffffff) AS tokens,
+		((cost_high + (cost_low >> 32)) << 32) | (cost_low & 0xffffffff) AS cost_micros, cost_unknown_requests, cost_partial_requests
+	FROM grouped ORDER BY tokens DESC, requests DESC, id ASC`, window).Scan(&groups).Error
+	distribution := make([]requestRecordDistribution, 0, len(groups))
+	var corrupt int
+	for _, row := range groups {
+		if row.Valid {
+			distribution = append(distribution, row.Distribution)
+		} else {
+			corrupt += int(row.Distribution.Requests)
+		}
+	}
+	return distribution, corrupt, err
+}
+
 func (a *App) requestRecordStats(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	params := c.Request.URL.Query()
@@ -42,10 +85,7 @@ func (a *App) requestRecordStats(c *gin.Context) {
 	now := time.Now()
 	options := a.runtimeOptions()
 	protocolRetentionDays := options.digestDays()
-	protocolLimit := options.RequestDigestLimit
-	if protocolLimit == 0 {
-		protocolLimit = 5000
-	}
+	protocolLimit := requestSummaryLimit(options)
 	step := time.Hour
 	start := now.Truncate(step).Add(-23 * step)
 	end := now
@@ -86,15 +126,16 @@ func (a *App) requestRecordStats(c *gin.Context) {
 	last := end.Add(-time.Nanosecond).Truncate(time.Hour).Unix()
 	bucketStart := from
 	series := []requestRecordPoint{}
-	models, channels, protocols := []requestRecordDistribution{}, []requestRecordDistribution{}, []requestRecordDistribution{}
-	protocolFrom := from
+	models, channels := []requestRecordDistribution{}, []requestRecordDistribution{}
+	var protocols []requestRecordDistribution
+	var corruptCount int
 	err := a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var setting Setting
 		if err := tx.Select("request_summary_retention_days").First(&setting, 1).Error; err != nil {
 			return err
 		}
 		from = max(from, today.AddDate(0, 0, 1-setting.RequestSummaryRetentionDays).Unix())
-		protocolFrom = max(from, end.AddDate(0, 0, -protocolRetentionDays).Unix())
+		protocolFrom := max(from, end.AddDate(0, 0, -protocolRetentionDays).Unix())
 		bucketStart = from
 		if step == 24*time.Hour {
 			bucketStart = usageDay(time.Unix(from, 0)).Unix()
@@ -122,58 +163,9 @@ func (a *App) requestRecordStats(c *gin.Context) {
 			Group("channel_id").Order(order).Scan(&channels).Error; err != nil {
 			return err
 		}
-		rows, err := tx.Model(&RequestSummary{}).Select("data").Where("created_at >= ? AND created_at < ?", time.Unix(protocolFrom, 0), end).Rows()
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		byProtocol := map[string]*requestRecordDistribution{}
-		for rows.Next() {
-			var data string
-			if err := rows.Scan(&data); err != nil {
-				return err
-			}
-			var value struct {
-				Request RequestLog `json:"request"`
-			}
-			if err := json.Unmarshal([]byte(data), &value); err != nil {
-				return err
-			}
-			id := value.Request.Protocol
-			if id == "" {
-				id = "unknown"
-			}
-			item := byProtocol[id]
-			if item == nil {
-				item = &requestRecordDistribution{ID: id, Name: id}
-				byProtocol[id] = item
-			}
-			item.Requests++
-			item.Tokens += value.Request.InputTokens + value.Request.OutputTokens
-			item.CostMicros += value.Request.CostMicros
-			if value.Request.CostStatus == "unknown" {
-				item.CostUnknownRequests++
-			}
-			if value.Request.CostStatus == "partial" {
-				item.CostPartialRequests++
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, item := range byProtocol {
-			protocols = append(protocols, *item)
-		}
-		sort.Slice(protocols, func(i, j int) bool {
-			if protocols[i].Tokens != protocols[j].Tokens {
-				return protocols[i].Tokens > protocols[j].Tokens
-			}
-			if protocols[i].Requests != protocols[j].Requests {
-				return protocols[i].Requests > protocols[j].Requests
-			}
-			return protocols[i].ID < protocols[j].ID
-		})
-		return nil
+		var err error
+		protocols, corruptCount, err = requestProtocolDistribution(tx, time.Unix(protocolFrom, 0), end, protocolLimit)
+		return err
 	})
 	if err != nil {
 		fail(c, 500, "读取请求记录汇总失败")
@@ -183,5 +175,9 @@ func (a *App) requestRecordStats(c *gin.Context) {
 	if last >= from {
 		buckets = (last-bucketStart)/interval + 1
 	}
-	c.JSON(200, object{"start": bucketStart, "step": interval, "buckets": buckets, "series": series, "models": models, "channels": channels, "protocols": protocols, "protocols_retention_days": protocolRetentionDays, "protocols_limit": protocolLimit})
+	result := object{"start": bucketStart, "step": interval, "buckets": buckets, "series": series, "models": models, "channels": channels, "protocols": protocols, "protocols_retention_days": protocolRetentionDays, "protocols_limit": protocolLimit}
+	if dataWarning := summaryDataWarning(corruptCount); dataWarning != "" {
+		result["data_warning"] = dataWarning
+	}
+	c.JSON(200, result)
 }

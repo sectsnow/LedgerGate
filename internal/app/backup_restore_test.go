@@ -32,9 +32,7 @@ func restoreArchiveForTest(t *testing.T) ([]byte, string) {
 	if err := source.DB.Create(&RequestDetail{RequestLogID: row.ID, Payload: source.seal(jsonString(requestPayload{Available: true, ResponseBody: "data: {\"type\":\"response.completed\"}\n\n"}))}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := source.DB.Model(&Setting{}).Where("id = 1").Update("request_history_migrated", false).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, source, object{"request_history_migrated": false})
 	h := source.Router()
 	cookie := loginForTest(t, h)
 	w := call(h, "PUT", "/api/admin/password", `{"current_password":"test-password-12345","new_password":"restored-password-123","confirm_password":"restored-password-123"}`, cookie)
@@ -93,6 +91,12 @@ func TestWebBackupRestoreHistoryCredentialsAndSessions(t *testing.T) {
 			}
 			h := a.Router()
 			cookie := loginForTest(t, h)
+			updateRuntimeSettingForTest(t, a, object{"request_digest_days": 31})
+			_ = a.runtimeOptions()
+			log := RequestLog{Status: 200, CostStatus: "known"}
+			if err := a.finishRequestTrace(a.beginRequestTrace(&log), &log); err != nil {
+				t.Fatal(err)
+			}
 			a.health[1] = channelState{Until: time.Now().Add(time.Hour)}
 			a.accountingMu.Lock()
 			a.accountingRAM = map[string]accountingSnapshot{"pre-restore": {Log: accountingLogSnapshot{RequestID: "pre-restore"}}}
@@ -100,6 +104,9 @@ func TestWebBackupRestoreHistoryCredentialsAndSessions(t *testing.T) {
 			w := restoreUploadForTest(t, h, cookie, raw, restoreTestPassword, "backup.lgb", "恢复", true)
 			if w.Code != 200 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"environment_managed":%t`, environmentManaged)) {
 				t.Fatal(w.Code, w.Body.String())
+			}
+			if options := a.runtimeOptions(); options.digestDays() != 7 || a.summaryCount != 0 {
+				t.Fatalf("restored runtime settings or summary count are stale: days=%d count=%d", options.digestDays(), a.summaryCount)
 			}
 			var account Account
 			if err := a.DB.First(&account).Error; err != nil || account.Name != "archived-account" {

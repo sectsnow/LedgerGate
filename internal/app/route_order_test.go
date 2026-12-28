@@ -36,7 +36,7 @@ func routeOrderGroupForTest(t *testing.T, a *App, strategy, name string) Group {
 func routeOrderBody(group Group, ids []uint) object {
 	expected := []routeOrderEntry{}
 	for _, route := range group.Routes {
-		expected = append(expected, routeOrderEntry{ID: route.ID, Priority: route.Priority, Weight: route.Weight})
+		expected = append(expected, routeOrderEntry{ID: route.ID, ChannelID: route.ChannelID, Model: route.Model, Priority: route.Priority, Weight: route.Weight})
 	}
 	return object{"strategy": group.Strategy, "route_ids": ids, "expected_routes": expected}
 }
@@ -160,6 +160,8 @@ func TestRouteOrderValidationAndStaleData(t *testing.T) {
 		}, 409},
 		{"changed weight", func(body object) { body["expected_routes"].([]routeOrderEntry)[0].Weight++ }, 409},
 		{"changed priority", func(body object) { body["expected_routes"].([]routeOrderEntry)[0].Priority++ }, 409},
+		{"changed channel", func(body object) { body["expected_routes"].([]routeOrderEntry)[0].ChannelID++ }, 409},
+		{"changed upstream model", func(body object) { body["expected_routes"].([]routeOrderEntry)[0].Model = "changed-model" }, 409},
 		{"foreign route", func(body object) {
 			body["expected_routes"].([]routeOrderEntry)[0].ID = other.Routes[0].ID
 			body["route_ids"] = []uint{ids[0], other.Routes[0].ID, ids[2]}

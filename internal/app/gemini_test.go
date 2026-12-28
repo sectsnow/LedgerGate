@@ -77,6 +77,52 @@ func TestGeminiUsageAndPartialUpdates(t *testing.T) {
 	}
 }
 
+func TestGeminiUsageValidatesMergedComponentsAndTotal(t *testing.T) {
+	var result completion
+	result.applyUsage(object{"usageMetadata": object{"totalTokenCount": 13}}, "gemini")
+	if result.InputSeen || result.OutputSeen || result.UsageWarning != "" {
+		t.Fatalf("total-only frame invented output usage or warned too early: %+v", result)
+	}
+	result.applyUsage(object{"usageMetadata": object{"promptTokenCount": 10}}, "gemini")
+	if result.UsageWarning != "" {
+		t.Fatalf("split input frame warned before output arrived: %+v", result)
+	}
+	result.applyUsage(object{"usageMetadata": object{"candidatesTokenCount": 3}}, "gemini")
+	if result.Input != 10 || result.Output != 3 || !result.InputSeen || !result.OutputSeen || result.UsageWarning != "" {
+		t.Fatalf("merged matching components were not accepted: %+v", result)
+	}
+
+	result.applyUsage(object{"usageMetadata": object{"totalTokenCount": 60}}, "gemini")
+	if result.UsageWarning == "" {
+		t.Fatal("inconsistent merged total was accepted")
+	}
+	result.applyUsage(object{"usageMetadata": object{"totalTokenCount": 13}}, "gemini")
+	if result.UsageWarning != "" {
+		t.Fatalf("corrected final total retained stale mismatch warning: %+v", result)
+	}
+
+	var partial completion
+	partial.applyUsage(object{"usageMetadata": object{"promptTokenCount": 10, "thoughtsTokenCount": 2, "totalTokenCount": 15}}, "gemini")
+	if partial.OutputSeen || partial.ReasoningTokens == nil || *partial.ReasoningTokens != 2 {
+		t.Fatalf("reasoning alone was recorded as complete output: %+v", partial)
+	}
+	partial.applyUsage(object{"usageMetadata": object{"candidatesTokenCount": 3}}, "gemini")
+	if partial.Output != 5 || partial.UsageWarning != "" {
+		t.Fatalf("late candidate count did not complete output: %+v", partial)
+	}
+	partial.applyUsage(object{"usageMetadata": object{"totalTokenCount": 30, "cachedContentTokenCount": -1}}, "gemini")
+	partial.applyUsage(object{"usageMetadata": object{"totalTokenCount": 15}}, "gemini")
+	if partial.UsageWarning == "" {
+		t.Fatal("corrected total erased invalid cache data warning")
+	}
+
+	var zero completion
+	zero.applyUsage(object{"usageMetadata": object{"promptTokenCount": 0, "candidatesTokenCount": 0, "totalTokenCount": 0}}, "gemini")
+	if !zero.InputSeen || !zero.OutputSeen || zero.UsageWarning != "" {
+		t.Fatalf("known zero usage was treated as missing: %+v", zero)
+	}
+}
+
 func TestGeminiGatewayPreservesNativePayloadAndAccounting(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
@@ -235,7 +281,8 @@ func TestGeminiDiscoveryModelTestingAndProtocolConfiguration(t *testing.T) {
 			return
 		}
 		var body object
-		if json.NewDecoder(r.Body).Decode(&body) != nil || integer(obj(body["generationConfig"])["maxOutputTokens"]) != 512 || modelTestText(object{"candidates": []any{object{"content": array(body["contents"])[0]}}}, "gemini", false) != "OK?" || body["model"] != nil || body["stream"] != nil {
+		var result completion
+		if json.NewDecoder(r.Body).Decode(&body) != nil || integer(obj(body["generationConfig"])["maxOutputTokens"]) != 512 || result.modelTestText(object{"candidates": []any{object{"content": array(body["contents"])[0]}}}, "gemini", nil) != "OK?" || body["model"] != nil || body["stream"] != nil {
 			t.Error("invalid native model test request", body)
 		}
 		if r.URL.Path == "/v1beta/models/gemini-text:streamGenerateContent" && r.URL.Query().Get("alt") == "sse" {

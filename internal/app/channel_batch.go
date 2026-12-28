@@ -160,6 +160,7 @@ func (a *App) deleteChannelRecord(ctx context.Context, id uint, detachRoutes boo
 	if err != nil {
 		return err
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	delete(a.health, id)
 	clear(a.weights)

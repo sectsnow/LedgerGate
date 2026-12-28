@@ -31,7 +31,7 @@ export function saveRouteOrder(group: Group, routes: Route[]) {
   return api(`/groups/${group.id}/order`, "PATCH", {
     strategy: group.strategy,
     route_ids: routeIDs,
-    expected_routes: group.routes.map(({ id, priority, weight }) => ({ id, priority, weight })),
+    expected_routes: group.routes.map(({ id, channel_id, model, priority, weight }) => ({ id, channel_id, model, priority, weight })),
   });
 }
 

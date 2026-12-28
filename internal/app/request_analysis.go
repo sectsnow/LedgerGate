@@ -164,7 +164,7 @@ func (ch *analysisChannel) finish() {
 }
 
 type analysisSummary struct {
-	Request RequestLog     `json:"request"`
+	Request *RequestLog    `json:"request"`
 	Detail  requestPayload `json:"detail"`
 	Savings *int64         `json:"cache_savings_micros"`
 }
@@ -176,6 +176,7 @@ type requestAnalysisReport struct {
 	Truncated    bool                        `json:"truncated"`
 	Source       string                      `json:"source"`
 	Coverage     string                      `json:"coverage"`
+	DataWarning  string                      `json:"data_warning,omitempty"`
 	Dimensions   map[string][]*analysisUsage `json:"dimensions"`
 	Channels     []*analysisChannel          `json:"channels"`
 }
@@ -298,14 +299,15 @@ func (a *App) requestAnalysis(c *gin.Context) {
 	}
 	now := time.Now()
 	options := a.runtimeOptions()
-	report := requestAnalysisReport{Days: days, CoverageDays: min(days, options.digestDays()), Source: "request_summaries", Coverage: "仅分析保留期内最近 5000 条脱敏摘要，各维度最多展示 100 项。费用按当时价格估算，缓存节省仅统计用量和价格完整的最终尝试。"}
-	cutoff := now.Add(-time.Duration(report.CoverageDays) * 24 * time.Hour)
 	limit := options.RequestDigestLimit
 	if limit <= 0 {
 		limit = 5000
 	}
+	analysisLimit := min(limit, requestAnalysisLimit)
+	report := requestAnalysisReport{Days: days, CoverageDays: min(days, options.digestDays()), Source: "request_summaries", Coverage: "仅分析保留期内最近 " + strconv.Itoa(analysisLimit) + " 条脱敏摘要，各维度最多展示 100 项。费用按当时价格估算，缓存节省仅统计用量和价格完整的最终尝试。"}
+	cutoff := now.Add(-time.Duration(report.CoverageDays) * 24 * time.Hour)
 	collector := analysisCollector{groups: map[analysisKey]*analysisUsage{}, channels: map[uint]*analysisChannel{}, recent: now.Add(-24 * time.Hour), zone: usageDay(now).Location()}
-	db := a.DB.WithContext(c.Request.Context()).Model(&RequestSummary{}).Where("created_at >= ? AND created_at <= ?", cutoff, now)
+	db := summaryTimeRange(a.DB.WithContext(c.Request.Context()).Model(&RequestSummary{}), cutoff, now)
 	if model != "" {
 		var retained int64
 		if err := db.Session(&gorm.Session{}).Count(&retained).Error; err != nil {
@@ -315,34 +317,23 @@ func (a *App) requestAnalysis(c *gin.Context) {
 		report.Truncated = retained >= int64(limit)
 		db = db.Where("model = ?", model)
 	}
-	// 分批读取并释放数据库连接，避免一次载入数千份带重试历史的 JSON。
-	var beforeID uint
-	for report.Sampled < requestAnalysisLimit {
-		var batch []RequestSummary
-		n := min(128, requestAnalysisLimit-report.Sampled)
-		query := db.Session(&gorm.Session{}).Select("id", "created_at", "data")
-		if beforeID != 0 {
-			query = query.Where("id < ?", beforeID)
+	corruptCount := 0
+	err = scanRequestSummaries(db.Select("id", "created_at", "data"), requestAnalysisLimit, func(row RequestSummary) error {
+		var entry analysisSummary
+		if err := json.Unmarshal([]byte(row.Data), &entry); err != nil || entry.Request == nil {
+			corruptCount++
+			return nil
 		}
-		if err := query.Order("id DESC").Limit(n).Find(&batch).Error; err != nil {
-			fail(c, 500, "读取费用分析摘要失败")
-			return
-		}
-		for _, row := range batch {
-			var entry analysisSummary
-			if err := json.Unmarshal([]byte(row.Data), &entry); err != nil {
-				fail(c, 500, "请求摘要损坏")
-				return
-			}
-			collector.add(entry, row.CreatedAt)
-		}
-		report.Sampled += len(batch)
-		if len(batch) < n {
-			break
-		}
-		beforeID = batch[n-1].ID
+		collector.add(entry, row.CreatedAt)
+		report.Sampled++
+		return nil
+	})
+	if err != nil {
+		fail(c, 500, "读取费用分析摘要失败")
+		return
 	}
-	report.Truncated = report.Truncated || report.Sampled >= min(limit, requestAnalysisLimit)
+	report.DataWarning = summaryDataWarning(corruptCount)
+	report.Truncated = report.Truncated || report.Sampled+corruptCount >= analysisLimit
 	collector.finish(&report)
 	c.Header("Cache-Control", "no-store")
 	c.JSON(200, report)

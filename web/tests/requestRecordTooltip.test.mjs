@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requestCostTooltip, requestRecordTooltipPosition, requestTokenTooltip } from "../src/requestRecordTooltip.ts";
+import { requestCostTooltip, requestRecordTooltipPosition, requestTokenTooltip, requestUsage } from "../src/requestRecordTooltip.ts";
 
 const request = {
   state: "finished",
@@ -54,4 +54,26 @@ test("request detail tooltip chooses the open side and stays inside the viewport
     { width: 180, height: 90 },
     { width: 400, height: 180 },
   ), { left: 48, top: 8, side: "right" });
+});
+
+test("streamed input and output stay distinct until both are reported, including zero", () => {
+  const row = { ...request, state: "streaming", input_recorded: true, output_tokens: 0, cache_read_recorded: true, cache_read_tokens: 14 };
+  const input = requestTokenTooltip(row);
+  assert.equal(input.input, "28");
+  assert.equal(input.output, "等待用量");
+  assert.equal(input.total, "等待用量");
+  assert.equal(requestUsage(row).hit, 50);
+  assert.equal(requestUsage(row).output, null);
+  const complete = requestTokenTooltip({ ...row, output_recorded: true });
+  assert.equal(complete.output, "0");
+  assert.equal(complete.total, "28");
+  const partial = { ...request, output_recorded: true, input_tokens: 0, usage_warning: "缺少输入" };
+  assert.equal(requestUsage(partial).hit, null);
+  assert.equal(requestTokenTooltip(partial).input, "未提供");
+  assert.equal(requestTokenTooltip(partial).output, "5");
+  assert.equal(requestTokenTooltip(partial).total, "未提供");
+  assert.equal(requestTokenTooltip({ ...request, usage_warning: "用量无效" }).total, "未提供");
+  assert.equal(requestTokenTooltip({ ...request, metrics_version: 0, usage_recorded: false }).total, "33");
+  assert.equal(requestCostTooltip({ ...row, cost_status: "unknown" }).detail.base, "等待核算");
+  assert.equal(requestCostTooltip({ ...partial, cost_status: "unknown" }).detail.base, "未知");
 });

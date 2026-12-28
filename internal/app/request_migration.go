@@ -79,16 +79,17 @@ func (a *App) migrateRequestHistory() error {
 			return fmt.Errorf("旧请求数据归档失败，尚未删除请求和正文；请检查数据目录权限及剩余空间：%w", err)
 		}
 	}
-	err := a.DB.Transaction(func(tx *gorm.DB) error {
-		// 旧清理按整天删除原记录，存在原记录的日期可安全覆盖旧汇总。
-		rows, err := aggregateRequestDays(tx.Model(&RequestLog{}))
-		if err != nil {
-			return err
-		}
-		if err := saveRequestDays(tx, rows); err != nil {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO request_hours
+	err := a.updateRuntimeOptions(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			// 旧清理按整天删除原记录，存在原记录的日期可安全覆盖旧汇总。
+			rows, err := aggregateRequestDays(tx.Model(&RequestLog{}))
+			if err != nil {
+				return err
+			}
+			if err := saveRequestDays(tx, rows); err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO request_hours
 			(hour, channel_id, model, channel_name, requests, errors, successes, input_tokens, output_tokens,
 			 cost_micros, cost_unknown_requests, duration_ms, first_token_ms, first_token_count,
 			 semantic_first_token_ms, semantic_first_token_count, generation_ms, generation_tokens,
@@ -111,14 +112,15 @@ func (a *App) migrateRequestHistory() error {
 			 SUM(CASE WHEN ` + cacheReadSampleSQL + ` AND cache_read_tokens > 0 THEN 1 ELSE 0 END),
 			 SUM(CASE WHEN ` + cacheWriteSampleSQL + ` THEN 1 ELSE 0 END)
 			FROM request_logs GROUP BY 1, channel_id, model`).Error; err != nil {
-			return err
-		}
-		for _, table := range []any{&RequestDetail{}, &RequestLog{}} {
-			if err := tx.Where("1 = 1").Delete(table).Error; err != nil {
 				return err
 			}
-		}
-		return tx.Model(&Setting{}).Where("id = 1").Update("request_history_migrated", true).Error
+			for _, table := range []any{&RequestDetail{}, &RequestLog{}} {
+				if err := tx.Where("1 = 1").Delete(table).Error; err != nil {
+					return err
+				}
+			}
+			return tx.Model(&Setting{}).Where("id = 1").Update("request_history_migrated", true).Error
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("请求数据迁移失败，数据库事务已回滚：%w", err)

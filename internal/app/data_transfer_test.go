@@ -46,9 +46,7 @@ func transferFixture(t *testing.T) (*App, string) {
 	if err := a.DB.Create(&key).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"notification_accounts": jsonString([]uint{account.ID}), "monitor_concurrency": 3}).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, map[string]any{"notification_accounts": jsonString([]uint{account.ID}), "monitor_concurrency": 3})
 	if err := a.DB.Create(&NotificationChannel{Name: "source-notification", Type: "webhook", Enabled: true, URL: a.seal("https://notify.invalid/hook"), Secret: a.seal("notification-secret"), Accounts: []uint{account.ID}, Retries: 10}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +164,10 @@ func TestDataTransferCrossInstanceRoundTripPreviewAndDuplicateSkip(t *testing.T)
 	master, _ := os.ReadFile(filepath.Join(target.dataDir, "master.key"))
 	h := target.Router()
 	cookie := loginForTest(t, h)
+	beforeConcurrency := target.runtimeOptions().MonitorConcurrency
 	before := transferDBState(t, target)
 	preview := transferPreviewForTest(t, h, cookie, raw, nil)
-	if transferDBState(t, target) != before {
+	if transferDBState(t, target) != before || target.runtimeOptions().MonitorConcurrency != beforeConcurrency {
 		t.Fatal("preview persisted changes")
 	}
 	w := transferUploadForTest(t, h, cookie, "/api/data-transfer/import", raw, transferTestPassword, preview.Selected, preview.Token)
@@ -208,7 +207,7 @@ func TestDataTransferCrossInstanceRoundTripPreviewAndDuplicateSkip(t *testing.T)
 	if !setting.RequestHistoryMigrated {
 		t.Fatal("configuration import reset the completed request migration")
 	}
-	if !reflect.DeepEqual(setting.NotificationAccounts, []uint{account.ID}) || setting.MonitorConcurrency != 3 {
+	if !reflect.DeepEqual(setting.NotificationAccounts, []uint{account.ID}) || setting.MonitorConcurrency != 3 || target.runtimeOptions().MonitorConcurrency != 3 {
 		t.Fatal("settings references were not remapped")
 	}
 	var notification NotificationChannel
@@ -276,9 +275,7 @@ func TestDataTransferRejectsInvalidOrChangedPreviewAndRollsBack(t *testing.T) {
 	if transferDBState(t, target) != before {
 		t.Fatal("rejected encrypted data or preview changed configuration")
 	}
-	if err := target.DB.Model(&Setting{}).Where("id=1").Update("monitor_concurrency", 2).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, target, object{"monitor_concurrency": 2})
 	before = transferDBState(t, target)
 	w := transferUploadForTest(t, h, cookie, "/api/data-transfer/import", raw, transferTestPassword, []string{"keys"}, preview.Token)
 	if w.Code != 409 || transferDBState(t, target) != before {

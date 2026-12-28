@@ -70,6 +70,7 @@ func (a *App) Router() http.Handler {
 	})
 	api.GET("/overview", a.overview)
 	api.GET("/request-summaries", a.listRequestSummaries)
+	api.GET("/request-filter-options", a.requestFilterOptions)
 	api.GET("/gateway-rejections", a.gatewayRejections)
 	api.GET("/request-summaries/:id", a.requestSummaryDetail)
 	api.GET("/accounts/:id/collection", a.accountCollection)
@@ -116,6 +117,7 @@ func (a *App) Router() http.Handler {
 	api.GET("/channels", a.channels)
 	api.POST("/channels", a.saveChannel)
 	api.POST("/channels/batch", a.batchChannels)
+	api.PATCH("/channels/:id/routes/order", a.reorderChannelRoutes)
 	api.PUT("/channels/:id", a.saveChannel)
 	api.DELETE("/channels/:id", a.deleteChannel)
 	api.POST("/channels/:id/models", a.syncModels)
@@ -168,6 +170,7 @@ func (a *App) Router() http.Handler {
 			fail(c, 500, "删除路由失败")
 			return
 		}
+		a.invalidateGatewayConfig()
 		a.mu.Lock()
 		delete(a.groupRouting, id)
 		delete(a.lastGroupSuccess, id)
@@ -542,6 +545,7 @@ func (a *App) deleteAccount(c *gin.Context) {
 		fail(c, 500, "删除账户失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.Status(204)
 }
 
@@ -588,14 +592,14 @@ func (a *App) channels(c *gin.Context) {
 
 func (a *App) saveChannel(c *gin.Context) {
 	var input struct {
-		UseProxy        *bool     `json:"use_proxy"`
-		Name            string    `json:"name"`
-		AccountID       *uint     `json:"account_id"`
-		BaseURL         string    `json:"base_url"`
-		Protocol        string    `json:"protocol"`
-		Protocols       []string  `json:"protocols"`
-		Enabled         bool      `json:"enabled"`
-		APIKey          string    `json:"api_key"`
+		UseProxy         *bool           `json:"use_proxy"`
+		Name             string          `json:"name"`
+		AccountID        *uint           `json:"account_id"`
+		BaseURL          string          `json:"base_url"`
+		Protocol         string          `json:"protocol"`
+		Protocols        []string        `json:"protocols"`
+		Enabled          bool            `json:"enabled"`
+		APIKey           string          `json:"api_key"`
 		TimeoutSeconds   int             `json:"timeout_seconds"`
 		CooldownSeconds  int             `json:"cooldown_seconds"`
 		CustomMultiplier json.RawMessage `json:"custom_multiplier"`
@@ -754,6 +758,7 @@ func (a *App) saveChannel(c *gin.Context) {
 		fail(c, 500, "保存渠道失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	delete(a.health, channel.ID)
 	for _, id := range removedRouteIDs {
@@ -936,6 +941,7 @@ func (a *App) saveGroup(c *gin.Context) {
 		fail(c, 409, "模型名称已存在或保存失败")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	clear(a.weights)
 	delete(a.groupRouting, input.ID)
@@ -1011,7 +1017,9 @@ func (a *App) saveSettings(c *gin.Context) {
 	if input.ClearWebhookSecret {
 		setting.WebhookSecret = ""
 	}
-	if a.DB.Omit("proxy_enabled", "proxy_url").Save(&setting).Error != nil {
+	if err := a.updateRuntimeOptions(func() error {
+		return a.DB.Omit("proxy_enabled", "proxy_url").Save(&setting).Error
+	}); err != nil {
 		fail(c, 500, "保存设置失败")
 		return
 	}

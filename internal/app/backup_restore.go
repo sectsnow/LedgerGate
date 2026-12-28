@@ -246,7 +246,16 @@ func (a *App) replaceData(incoming, previous string) (resultErr error) {
 }
 
 func (a *App) useRestoredData(restored *App, preserveAccounting bool) {
+	a.runtimeOptionsMu.Lock()
 	a.DB, a.client, a.aead = restored.DB, restored.client, restored.aead
+	a.runtimeOptionsValid = false
+	a.runtimeOptionsMu.Unlock()
+	a.gatewayConfigMu.Lock()
+	a.gatewayConfig = restored.gatewayCache()
+	a.gatewayConfigMu.Unlock()
+	a.summaryMu.Lock()
+	a.summaryCount = restored.summaryCount
+	a.summaryMu.Unlock()
 	a.passwordHash, a.adminPassword = restored.passwordHash, restored.adminPassword
 	a.proxyClient, a.proxyIdentity = nil, ""
 	a.weights, a.health, a.routeHealth = restored.weights, restored.health, restored.routeHealth

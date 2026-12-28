@@ -29,9 +29,7 @@ func TestGatewayTimeoutPhases(t *testing.T) {
 			if mode == "json_response" {
 				channelTimeout = 2
 			}
-			if err := a.DB.Model(&Setting{}).Where("id=1").Updates(map[string]any{"first_output_seconds": first, "stream_idle_seconds": idle, "request_timeout_seconds": total, "max_attempts": 1}).Error; err != nil {
-				t.Fatal(err)
-			}
+			updateRuntimeSettingForTest(t, a, map[string]any{"first_output_seconds": first, "stream_idle_seconds": idle, "request_timeout_seconds": total, "max_attempts": 1})
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if mode == "json_response" {
@@ -127,14 +125,10 @@ func TestGatewayRecoveryProbeRetryStopsAndReleases(t *testing.T) {
 			token := createGroup(t, h, cookie, []Channel{channel, createChannel(t, h, cookie, "backup", backup.URL, "openai")}, "priority")
 			group := routingGroupForTest(t, a, &GroupRelayConfig{3, 2, 60, 300})
 			if mode == "time" {
-				if err := a.DB.Model(&Setting{}).Where("id=1").Update("request_timeout_seconds", 1).Error; err != nil {
-					t.Fatal(err)
-				}
+				updateRuntimeSettingForTest(t, a, object{"request_timeout_seconds": 1})
 			}
 			if mode == "attempts" {
-				if err := a.DB.Model(&Setting{}).Where("id=1").Update("max_attempts", 1).Error; err != nil {
-					t.Fatal(err)
-				}
+				updateRuntimeSettingForTest(t, a, object{"max_attempts": 1})
 			}
 			expired := time.Now().Add(-time.Second)
 			a.mu.Lock()
@@ -198,9 +192,7 @@ func TestGatewayCommittedFailureKeepsNextRoute(t *testing.T) {
 				a := testApp(t)
 				h := a.Router()
 				cookie := loginForTest(t, h)
-				if err := a.DB.Model(&Setting{}).Where("id=1").Update("stream_idle_seconds", 1).Error; err != nil {
-					t.Fatal(err)
-				}
+				updateRuntimeSettingForTest(t, a, object{"stream_idle_seconds": 1})
 				var primaryCalls, backupCalls atomic.Int32
 				primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.Copy(io.Discard, r.Body)

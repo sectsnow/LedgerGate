@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,31 @@ func TestRequestAnalysisUsesBoundedSummaryData(t *testing.T) {
 	}
 }
 
+func TestRequestAnalysisCoverageReportsEffectiveLimit(t *testing.T) {
+	a := testApp(t)
+	h := a.Router()
+	cookie := loginForTest(t, h)
+	for _, test := range []struct {
+		configuredLimit int
+		coverage        string
+	}{
+		{configuredLimit: 2, coverage: "最近 2 条"},
+		{configuredLimit: 5000, coverage: "最近 5000 条"},
+		{configuredLimit: 10000, coverage: "最近 5000 条"},
+		{configuredLimit: 0, coverage: "最近 5000 条"},
+	} {
+		updateRuntimeSettingForTest(t, a, object{"request_digest_limit": test.configuredLimit})
+		w := call(h, "GET", "/api/request-analysis", "", cookie)
+		var report requestAnalysisReport
+		if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil || w.Code != 200 {
+			t.Fatal(err, w.Code, w.Body.String())
+		}
+		if !strings.Contains(report.Coverage, test.coverage) {
+			t.Fatalf("limit %d reported incorrect coverage: %q", test.configuredLimit, report.Coverage)
+		}
+	}
+}
+
 func TestRequestSummaryStoresOnlyQualifiedCacheSavings(t *testing.T) {
 	a := testApp(t)
 	finalAttempt := savingsLogForTest()
@@ -89,6 +115,24 @@ func TestRequestSummaryStoresOnlyQualifiedCacheSavings(t *testing.T) {
 	finalAttempt.CacheWriteRecorded = false
 	if _, _, ok := cacheSavings(&finalAttempt); ok {
 		t.Fatal("incomplete usage was accepted by cache savings estimator")
+	}
+}
+
+func TestRequestSummaryRetainsIncompleteUsageWarning(t *testing.T) {
+	a := testApp(t)
+	log := RequestLog{ID: 89, RequestID: "req_incomplete_summary", CreatedAt: time.Now(), Status: 200, State: "completed", UsageWarning: "上游未返回完整的输入和输出 Token 用量"}
+	if err := saveRequestSummary(a.DB, log, &log, requestPayload{}, RuntimeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var row RequestSummary
+	if err := a.DB.First(&row, log.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Request RequestLog `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(row.Data), &stored); err != nil || stored.Request.UsageWarning == "" {
+		t.Fatalf("incomplete usage warning was dropped: %s", row.Data)
 	}
 }
 

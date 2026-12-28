@@ -246,8 +246,8 @@ func TestUpstreamRoutePricesAndPublicFallback(t *testing.T) {
 	var usage completion
 	usage.applyUsage(cachedUsageFixture("openai"), "openai")
 	var record RequestLog
-	factor := 0.1
-	a.recordRequestCost(&record, usage, saved, saved.Routes[0], channels[0], requestRate{Linked: true, Multiplier: &factor})
+	rate := a.recordRequestRoute(&record, saved.Routes[0], channels[0], "openai")
+	a.recordRequestCost(&record, usage, saved, saved.Routes[0], channels[0], rate)
 	if record.CostMicros != 222 || record.CostDetail == nil || !record.CostDetail.RatesIncludeMultiplier {
 		t.Fatalf("site price got its ratio twice: %+v", record)
 	}

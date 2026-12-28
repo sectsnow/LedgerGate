@@ -306,5 +306,6 @@ func (a *App) createAccountChannel(c *gin.Context) {
 		fail(c, 500, fmt.Sprintf("上游密钥 #%d 已创建，但本地保存失败，请保持原参数重试或导入已有密钥", job.UpstreamKeyID))
 		return
 	}
+	a.invalidateGatewayConfig()
 	c.JSON(201, channel)
 }

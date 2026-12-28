@@ -100,9 +100,41 @@ func TestAnalysisWriteFailurePreservesCoreAccounting(t *testing.T) {
 	if err := a.DB.First(&use).Error; err != nil || use.CostMicros != 100 {
 		t.Fatalf("analysis rolled back core accounting: %+v %v", use, err)
 	}
+	var summaries int64
+	if err := a.DB.Model(&RequestSummary{}).Count(&summaries).Error; err != nil || summaries != 1 {
+		t.Fatalf("analysis failure prevented summary persistence: count=%d, err=%v", summaries, err)
+	}
 	w := call(h, "GET", "/api/overview?scope=dashboard", "", cookie)
 	var response struct{ Accounting accountingStatus }
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || response.Accounting.Usage != nil || response.Accounting.Diagnostics == nil || response.Accounting.Diagnostics.RequestID != log.RequestID {
 		t.Fatal(w.Code, w.Body.String(), err)
+	}
+}
+
+func TestSummaryWriteFailurePreservesAnalysis(t *testing.T) {
+	a := testApp(t)
+	key := APIKey{Name: "summary failure"}
+	if err := a.DB.Create(&key).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Exec("CREATE TRIGGER invalid_request_summary BEFORE INSERT ON request_summaries BEGIN SELECT RAISE(ABORT, 'fixture'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	log := RequestLog{RequestID: "req_summary_failure", KeyID: key.ID, Model: "model", Attempts: 1, Status: 200, CostStatus: "estimated", CostMicros: 100}
+	trace := a.beginRequestTrace(&log)
+	if err := a.finishRequestTrace(trace, &log); err != nil {
+		t.Fatal(err)
+	}
+	var hour RequestHour
+	if err := a.DB.First(&hour, "model = ?", "model").Error; err != nil || hour.ObservedRequests != 1 {
+		t.Fatalf("summary failure rolled back analysis: %+v %v", hour, err)
+	}
+	var insights requestInsights
+	if err := json.Unmarshal([]byte(hour.Insights), &insights); err != nil || insights.Samples != 1 {
+		t.Fatalf("summary failure lost request insights: %+v %v", insights, err)
+	}
+	var summaries int64
+	if err := a.DB.Model(&RequestSummary{}).Count(&summaries).Error; err != nil || summaries != 0 {
+		t.Fatalf("failed summary was stored: count=%d err=%v", summaries, err)
 	}
 }

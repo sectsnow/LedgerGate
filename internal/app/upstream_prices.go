@@ -188,12 +188,14 @@ func (a *App) fetchAccountPrices(ctx context.Context, account Account) (accountP
 					if factor := rateNumber(group["image_rate_multiplier"]); factor != nil {
 						price = scaledPricing(price, *factor)
 						price.Note += "；使用图片独立倍率"
+						price.IndependentRate = true
 					}
 				}
 				if price.Mode == "video" && group["video_rate_independent"] == true {
 					if factor := rateNumber(group["video_rate_multiplier"]); factor != nil {
 						price = scaledPricing(price, *factor)
 						price.Note += "；使用视频独立倍率"
+						price.IndependentRate = true
 					}
 				}
 				result[id][strings.ToLower(price.Model)] = price
@@ -263,7 +265,7 @@ func upstreamRoutePrice(account Account, channel Channel, model string, catalog 
 		return nil, "上游未提供完整输入输出单价"
 	}
 	factor := *channelMultiplier(channel, rate.Multiplier)
-	if strings.Contains(price.Note, "独立倍率") {
+	if price.hasIndependentRate() {
 		factor = 1
 	}
 	price = scaledPricing(price, factor)

@@ -140,7 +140,7 @@ func (a *App) syncAccountRatePrices(parent context.Context, account Account) (re
 			rate, known := after.Channels[route.ChannelID]
 			price := route.Pricing
 			factor := channelMultiplier(channel, rate.Multiplier)
-			if !exists || !known || factor == nil || rate.Identity != channelRateIdentity(channel) || price == nil || !price.MultiplierIncluded || price.ChannelIdentity != pricingIdentity(channel) || strings.Contains(price.Note, "独立倍率") {
+			if !exists || !known || factor == nil || rate.Identity != channelRateIdentity(channel) || price == nil || !price.MultiplierIncluded || price.ChannelIdentity != pricingIdentity(channel) || price.hasIndependentRate() {
 				continue
 			}
 			if price.Stale || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *factor || price.RateGroupID != rate.GroupID {
@@ -235,6 +235,7 @@ func (a *App) syncAccountRatePrices(parent context.Context, account Account) (re
 	if err != nil {
 		return err
 	}
+	a.invalidateGatewayConfig()
 	if failed > 0 {
 		return fmt.Errorf("%d 条路由同步失败，已保留并标注旧报价", failed)
 	}
@@ -345,13 +346,13 @@ func (a *App) syncPricesContext(parent context.Context) (result priceSyncResult,
 			var representative *modelPricing
 			reason := ""
 			for _, route := range group.Routes {
-				channel, exists := channels[route.ChannelID]
+				previousChannel, exists := channels[route.ChannelID]
 				if !exists {
 					reason = "路由渠道不存在"
 					continue
 				}
-				var currentChannel Channel
-				if tx.First(&currentChannel, channel.ID).Error != nil || pricingIdentity(currentChannel) != pricingIdentity(channel) {
+				var channel Channel
+				if tx.First(&channel, route.ChannelID).Error != nil || pricingIdentity(channel) != pricingIdentity(previousChannel) {
 					reason = "同步期间渠道配置已变化，请重试"
 					continue
 				}
@@ -407,5 +408,6 @@ func (a *App) syncPricesContext(parent context.Context) (result priceSyncResult,
 	if err != nil {
 		return result, fmt.Errorf("同步价格保存失败，原价格已保留")
 	}
+	a.invalidateGatewayConfig()
 	return result, nil
 }

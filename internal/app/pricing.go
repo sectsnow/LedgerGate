@@ -42,6 +42,27 @@ type modelPricing struct {
 	MultiplierIncluded bool        `json:"multiplier_included,omitempty"`
 	AppliedMultiplier  *float64    `json:"applied_multiplier,omitempty"`
 	RateGroupID        string      `json:"rate_group_id,omitempty"`
+	IndependentRate    bool        `json:"independent_rate,omitempty"`
+}
+
+// 旧报价把独立倍率写在单独的备注段中，跳过前面的分组名称。
+func (price *modelPricing) hasIndependentRate() bool {
+	if price == nil {
+		return false
+	}
+	if price.IndependentRate {
+		return true
+	}
+	note := price.Note
+	if i := strings.LastIndex(note, " · 已应用 "); i >= 0 {
+		note = note[i:]
+	}
+	for part := range strings.SplitSeq(note, "；") {
+		if part == "使用图片独立倍率" || part == "使用视频独立倍率" {
+			return true
+		}
+	}
+	return false
 }
 
 func intPointer(value int64) *int64 { return &value }

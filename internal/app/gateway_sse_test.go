@@ -9,7 +9,182 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestResponsesRefusalStreamMatchesNonStreaming(t *testing.T) {
+	const completed = `{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"demo-refusal"}]}]}`
+	body, err := decodeJSON([]byte(completed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := parseCompletion(obj(body), "responses")
+	if err != nil || plain.Text != "demo-refusal" {
+		t.Fatalf("non-streaming refusal: %q, %v", plain.Text, err)
+	}
+	stream := "data: " + strings.Join([]string{
+		`{"type":"response.refusal.delta","delta":"demo-refusal"}`,
+		`{"type":"response.refusal.done","refusal":"demo-refusal"}`,
+		`{"type":"response.completed","response":` + completed + `}`,
+	}, "\n\ndata: ") + "\n\n"
+	for _, protocol := range []string{"openai", "anthropic"} {
+		output := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(output)
+		c.Request = httptest.NewRequest("POST", requestPath(protocol), nil)
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		_, err := (&App{}).pipeStream(c, resp, "responses", protocol, "alias", false, nil)
+		if err != nil || strings.Count(output.Body.String(), plain.Text) != 1 {
+			t.Errorf("%s refusal lost or repeated: %s, %v", protocol, output.Body.String(), err)
+		}
+	}
+}
+
+func TestResponsesTerminalSnapshotsAreConverted(t *testing.T) {
+	for _, test := range []struct {
+		name, frame, text string
+	}{
+		{"text done", "event: response.output_text.done\ndata: {\"text\":\"done text\"}\n\n", "done text"},
+		{"refusal done", "event: response.refusal.done\ndata: {\"refusal\":\"blocked\"}\n\n", "blocked"},
+		{"completed snapshot", "event: response.completed\ndata: {\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"snapshot\"}]}]}}\n\n", "snapshot"},
+		{"multiple snapshots", `event: response.output_text.delta
+data: {"delta":"你"}
+
+event: response.content_part.done
+data: {"part":{"type":"output_text","text":"你好"}}
+
+event: response.output_item.done
+data: {"item":{"type":"message","content":[{"type":"output_text","text":"你好"},{"type":"refusal","refusal":"拒绝"}]}}
+
+event: response.completed
+data: {"response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"你好"},{"type":"refusal","refusal":"拒绝"}]},{"type":"message","content":[{"type":"output_text","text":"结束"}]}]}}
+
+`, "你好拒绝结束"},
+		{"done snapshot", `event: response.done
+data: {"response":{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"final refusal"}]}]}}
+
+`, "final refusal"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stream := test.frame
+			if !strings.Contains(stream, "response.completed") && !strings.Contains(stream, "response.done") {
+				stream += "event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n\n"
+			}
+			output := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(output)
+			c.Request = httptest.NewRequest("POST", requestPath("openai"), nil)
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+			result, err := (&App{}).pipeStream(c, resp, "responses", "openai", "alias", false, nil)
+			if err != nil || result.Text != test.text || !strings.Contains(output.Body.String(), "[DONE]") {
+				t.Fatalf("terminal snapshot lost during conversion: result=%+v body=%s err=%v", result, output.Body.String(), err)
+			}
+		})
+	}
+}
+
+func TestOpenAIUsagePrefaceIsFilteredWhenNotRequested(t *testing.T) {
+	stream := "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":1}}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}],\"usage\":null}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"completion_tokens\":2}}\n\n" +
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	output := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(output)
+	c.Request = httptest.NewRequest("POST", requestPath("openai"), nil)
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+	result, err := (&App{}).pipeStream(c, resp, "openai", "openai", "alias", false, nil)
+	body := output.Body.String()
+	if err != nil || result.Input != 99 || result.Output != 2 || strings.Contains(body, `"usage"`) || !strings.Contains(body, "hello") || !strings.Contains(body, `"role":"assistant"`) || !strings.Contains(body, "[DONE]") {
+		t.Fatalf("unrequested usage preface was forwarded: body=%s err=%v", output.Body.String(), err)
+	}
+}
+
+func TestOpenAIUsageFilterKeepsExtensionFrames(t *testing.T) {
+	stream := "data: {\"choices\":[],\"citations\":[\"source\"],\"usage\":{\"prompt_tokens\":99}}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	output := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(output)
+	c.Request = httptest.NewRequest("POST", requestPath("openai"), nil)
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+	_, err := (&App{}).pipeStream(c, resp, "openai", "openai", "alias", false, nil)
+	if err != nil || !strings.Contains(output.Body.String(), "citations") || !strings.Contains(output.Body.String(), "source") || strings.Contains(output.Body.String(), `"prompt_tokens":99`) {
+		t.Fatalf("usage filter lost extension data or leaked usage: body=%s err=%v", output.Body.String(), err)
+	}
+}
+
+func TestResponsesTailToolSnapshotsCompleteConvertedCalls(t *testing.T) {
+	const item = `{"type":"function_call","call_id":"c_1","id":"fc_1","name":"weather","arguments":"{\"city\":\"Suzhou\"}"}`
+	const final = `{"id":"resp_1","object":"response","status":"completed","output":[` + item + `]}`
+	for _, test := range []struct {
+		name, stream string
+	}{
+		{"output item done only", "data: " + `{"type":"response.output_item.done","output_index":0,"item":` + item + "}\n\ndata: " + `{"type":"response.completed","response":{"status":"completed"}}` + "\n\n"},
+		{"completed only", "event: response.completed\ndata: {\"response\":" + final + "}\n\n"},
+		{"arguments done", "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"name\":\"weather\",\"call_id\":\"c_1\",\"arguments\":\"\"}}\n\n" +
+			"event: response.function_call_arguments.done\ndata: {\"output_index\":0,\"item_id\":\"fc_1\",\"arguments\":\"{\\\"city\\\":\\\"Suzhou\\\"}\"}\n\n" +
+			"event: response.output_item.done\ndata: {\"output_index\":0,\"item\":" + item + "}\n\n" +
+			"event: response.completed\ndata: {\"response\":" + final + "}\n\n"},
+		{"delta and final snapshot", "event: response.output_item.added\ndata: {\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"name\":\"weather\",\"call_id\":\"c_1\",\"arguments\":\"\"}}\n\n" +
+			"event: response.function_call_arguments.delta\ndata: {\"output_index\":0,\"delta\":\"{\\\"city\\\":\\\"Suzhou\\\"}\"}\n\n" +
+			"event: response.completed\ndata: {\"response\":" + final + "}\n\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, protocol := range []string{"openai", "anthropic"} {
+				output := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(output)
+				c.Request = httptest.NewRequest("POST", requestPath(protocol), nil)
+				resp := &http.Response{Body: io.NopCloser(strings.NewReader(test.stream))}
+				result, err := (&App{}).pipeStream(c, resp, "responses", protocol, "alias", false, nil)
+				if err != nil || len(result.Tools) != 1 || result.Tools[0].ID != "c_1" || result.Tools[0].Name != "weather" || result.Tools[0].Arguments != `{"city":"Suzhou"}` || !strings.Contains(output.Body.String(), "weather") || !strings.Contains(output.Body.String(), "Suzhou") {
+					t.Fatalf("%s tail tool snapshot lost or duplicated: result=%+v body=%s err=%v", protocol, result, output.Body.String(), err)
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesToolSnapshotsMatchInterleavedCalls(t *testing.T) {
+	stream := "data: " + strings.Join([]string{
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"i1","call_id":"c1","name":"first"}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"i1","delta":"{\"x\":"}`,
+		`{"type":"response.function_call_arguments.done","output_index":2,"item_id":"i2","arguments":"{\"y\":2}"}`,
+		`{"type":"response.output_item.done","output_index":2,"item":{"type":"function_call","id":"i2","call_id":"c2","name":"second"}}`,
+		`{"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"c1","name":"first","arguments":"{\"x\":1}"},{"type":"function_call","call_id":"c2","name":"second","arguments":"{\"y\":2}"}]}}`,
+	}, "\n\ndata: ") + "\n\n"
+	output := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(output)
+	c.Request = httptest.NewRequest("POST", requestPath("openai"), nil)
+	result, err := (&App{}).pipeStream(c, &http.Response{Body: io.NopCloser(strings.NewReader(stream))}, "responses", "openai", "alias", false, nil)
+	if err != nil || len(result.Tools) != 2 || result.Tools[0] != (toolCall{"c1", "first", `{"x":1}`}) || result.Tools[1] != (toolCall{"c2", "second", `{"y":2}`}) {
+		t.Fatalf("interleaved tool calls lost or duplicated: %+v err=%v body=%s", result.Tools, err, output.Body.String())
+	}
+}
+
+func TestResponsesIncompleteToolFailsConversion(t *testing.T) {
+	var result completion
+	if _, _, err := inspectEvent(sseEvent{Data: `{"type":"response.function_call_arguments.done","item_id":"i1","name":"first","arguments":"{}"}`}, "responses", &result, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inspectEvent(sseEvent{Data: `{"type":"response.completed","response":{"status":"completed"}}`}, "responses", &result, true); err == nil {
+		t.Fatal("missing tool call ID was silently dropped")
+	}
+}
+
+func TestAnthropicStreamStartPreservesPartialUsage(t *testing.T) {
+	stream := "data: " + `{"choices":[{"delta":{"content":"hello"}}],"usage":{"prompt_tokens":12}}` + "\n\ndata: [DONE]\n\n"
+	output := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(output)
+	c.Request = httptest.NewRequest("POST", requestPath("anthropic"), nil)
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+	if _, err := (&App{}).pipeStream(c, resp, "openai", "anthropic", "alias", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	event, err := readEvent(bufio.NewScanner(output.Body))
+	if err != nil || event.Event != "message_start" || !strings.Contains(event.Data, `"input_tokens":12`) || strings.Contains(event.Data, `"output_tokens"`) {
+		t.Fatalf("unexpected converted first frame: %+v err=%v", event, err)
+	}
+}
 
 func TestStreamEventNameAndCompleteOutputDetection(t *testing.T) {
 	for _, test := range []struct {
@@ -221,9 +396,7 @@ func TestGatewaySSEPrefaceKeepsTimeoutAndNoReplay(t *testing.T) {
 			a := testApp(t)
 			h := a.Router()
 			cookie := loginForTest(t, h)
-			if err := a.DB.Model(&Setting{}).Where("id=1").Update("first_output_seconds", 1).Error; err != nil {
-				t.Fatal(err)
-			}
+			updateRuntimeSettingForTest(t, a, object{"first_output_seconds": 1})
 			var primaryCalls, backupCalls atomic.Int32
 			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)

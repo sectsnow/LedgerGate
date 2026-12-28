@@ -1195,7 +1195,8 @@ h1 {
   color: var(--green);
   transition: transform 140ms ease;
 }
-.channel-group[open] > summary .channel-group-chevron {
+.channel-group[open] > summary .channel-group-chevron,
+.generate-channel-group[open] > summary .channel-group-chevron {
   transform: rotate(90deg);
 }
 .channel-table-scroll {
@@ -1212,6 +1213,27 @@ h1 {
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+.channel-route-order-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.channel-route-order-confirm {
+  display: grid;
+  gap: 10px;
+  line-height: 1.7;
+}
+.channel-route-order-confirm p {
+  margin: 0;
+}
+.channel-route-order-manual {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.channel-route-order-manual > small {
+  color: var(--text-muted);
+  padding-left: 24px;
 }
 .channel-auto-disabled {
   max-width: 240px;
@@ -2152,6 +2174,45 @@ td strong {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.generate-channel-group {
+  border-bottom: 1px solid var(--border);
+}
+.generate-channel-group:last-child {
+  border-bottom: 0;
+}
+.generate-channel-group-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 14px 16px;
+  cursor: pointer;
+}
+.generate-channel-group-summary > strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.generate-channel-group-summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+.generate-channel-group-summary > span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.generate-channel-group-selection {
+  padding: 0 16px 8px;
+}
+.generate-channel-group-selection .checkbox {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.generate-channel-group-rows {
+  padding-left: 12px;
+}
 .generate-channel-row {
   padding: 16px;
   border-bottom: 1px solid var(--border);
@@ -2544,6 +2605,21 @@ td strong {
   .settings-panel .form-footer {
     flex-wrap: wrap;
     justify-content: flex-start;
+  }
+  .generate-channel-group-summary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px;
+  }
+  .generate-channel-group-selection {
+    padding: 0 12px 8px;
+  }
+  .generate-channel-group-rows {
+    padding-left: 0;
+  }
+  .generate-channel-row {
+    padding: 12px;
   }
   .login {
     grid-template-columns: minmax(0, 1fr);

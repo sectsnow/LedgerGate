@@ -11,12 +11,18 @@ import (
 type usageDetails struct {
 	CacheReadSeen   bool
 	CacheWriteSeen  bool
+	cacheWriteTotal *int64
+	cacheWrite5m    *int64
 	ReasoningTokens *int64
 	UsageWarning    string
 }
 
-func (result *completion) recordUsageDetails(usage object, protocol string) {
-	read := func(value any) *int64 {
+func (result *completion) recordUsageDetails(usage object, protocol string) (*int64, *int64) {
+	read := func(source object, field string) *int64 {
+		value, exists := source[field]
+		if !exists {
+			return nil
+		}
 		count, ok := number(value)
 		if !ok || math.IsNaN(count) || math.IsInf(count, 0) || count < 0 || count > 1_000_000_000_000_000 || math.Trunc(count) != count {
 			result.UsageWarning = "上游 Token 用量无效，无法核算费用"
@@ -28,41 +34,62 @@ func (result *completion) recordUsageDetails(usage object, protocol string) {
 	if protocol == "openai" {
 		input, output, details = "prompt_tokens", "completion_tokens", "prompt_tokens_details"
 	}
-	for _, field := range []string{input, output} {
-		if value, exists := usage[field]; exists {
-			read(value)
-		}
-	}
 	cache := obj(usage[details])
 	if protocol == "anthropic" {
 		cache = usage
 	}
-	for _, field := range []string{"cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens"} {
-		value, exists := cache[field]
-		if !exists && field == "prompt_cache_hit_tokens" {
-			value, exists = usage[field]
-		}
-		if exists && read(value) != nil {
-			result.CacheReadSeen = true
+	hit := read(cache, "cached_tokens")
+	if hit == nil {
+		hit = read(cache, "cache_read_input_tokens")
+	}
+	if hit == nil {
+		hit = read(usage, "prompt_cache_hit_tokens")
+	}
+	if hit != nil {
+		result.CacheRead, result.CacheReadSeen = *hit, true
+	}
+
+	// 总写入与不同有效期的分项可以跨帧到达，缺失字段沿用上次有效值。
+	total := read(cache, "cache_creation_input_tokens")
+	if total == nil {
+		total = read(cache, "cache_creation_tokens")
+	}
+	creation := obj(usage["cache_creation"])
+	five := read(creation, "ephemeral_5m_input_tokens")
+	one := read(creation, "ephemeral_1h_input_tokens")
+	if one == nil {
+		one = read(cache, "cache_creation_1h_tokens")
+	}
+	if total != nil {
+		result.cacheWriteTotal = total
+		if *total == 0 {
+			result.cacheWrite5m, result.CacheWrite1h = nil, 0
 		}
 	}
-	for _, field := range []string{"cache_creation_tokens", "cache_creation_1h_tokens", "cache_creation_input_tokens"} {
-		if value, exists := cache[field]; exists && read(value) != nil {
-			result.CacheWriteSeen = true
-		}
+	if five != nil {
+		result.cacheWrite5m = five
 	}
-	for _, field := range []string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"} {
-		if value, exists := obj(usage["cache_creation"])[field]; exists && read(value) != nil {
-			result.CacheWriteSeen = true
+	if one != nil {
+		result.CacheWrite1h = *one
+	}
+	if total != nil || five != nil || one != nil {
+		result.CacheWriteSeen = true
+		result.CacheWrite = result.CacheWrite1h
+		if result.cacheWrite5m != nil {
+			result.CacheWrite += *result.cacheWrite5m
+		}
+		if result.cacheWriteTotal != nil {
+			result.CacheWrite = max(*result.cacheWriteTotal, result.CacheWrite)
 		}
 	}
 	outputDetails := "output_tokens_details"
 	if protocol == "openai" {
 		outputDetails = "completion_tokens_details"
 	}
-	if value, exists := obj(usage[outputDetails])["reasoning_tokens"]; exists {
-		result.ReasoningTokens = read(value)
+	if value := read(obj(usage[outputDetails]), "reasoning_tokens"); value != nil {
+		result.ReasoningTokens = value
 	}
+	return read(usage, input), read(usage, output)
 }
 
 func reasoningEffort(body object) string {
@@ -256,6 +283,7 @@ func (timing requestTimings) apply(log *RequestLog) {
 type requestRate struct {
 	Multiplier *float64
 	Group      string
+	GroupID    string
 	Stale      bool
 	Linked     bool
 	Currency   string
@@ -282,6 +310,7 @@ func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, 
 	rate, exists := readRateSnapshot(account.Rates).Channels[channel.ID]
 	if exists && rate.Identity == channelRateIdentity(channel) {
 		result.Group = rate.Group
+		result.GroupID = rate.GroupID
 		if channel.CustomMultiplier == nil && rate.Multiplier != nil && !math.IsNaN(*rate.Multiplier) && !math.IsInf(*rate.Multiplier, 0) && *rate.Multiplier >= 0 {
 			result.Multiplier = rate.Multiplier
 		}
@@ -308,8 +337,16 @@ type requestCostDetail struct {
 	AttemptCostMicros      *int64     `json:"attempt_cost_micros,omitempty"`
 }
 
+// 流式响应可分多帧上报输入和输出，只在结算时检查完整性。
+func (result *completion) checkUsageCompleteness() {
+	if result.UsageSeen && (!result.InputSeen || !result.OutputSeen) && result.UsageWarning == "" {
+		result.UsageWarning = "上游未返回完整的输入和输出 Token 用量"
+	}
+}
+
 func (result completion) recordLogUsage(log *RequestLog) {
 	log.InputTokens, log.OutputTokens = result.Input, result.Output
+	log.InputRecorded, log.OutputRecorded = result.InputSeen, result.OutputSeen
 	log.CacheReadTokens, log.CacheWriteTokens, log.CacheWrite1hTokens = result.CacheRead, result.CacheWrite, result.CacheWrite1h
 	log.UsageRecorded, log.CacheReadRecorded, log.CacheWriteRecorded = result.UsageSeen, result.CacheReadSeen, result.CacheWriteSeen
 	log.ReasoningTokens, log.UsageWarning = result.ReasoningTokens, result.UsageWarning
@@ -320,21 +357,24 @@ func (a *App) recordRequestCost(log *RequestLog, result completion, group Group,
 	if channel.CustomMultiplier != nil {
 		rate.Multiplier, rate.Stale = channel.CustomMultiplier, false
 	}
-	if log.UpstreamProtocol == "gemini" && result.UsageSeen && (!result.InputSeen || !result.OutputSeen) && result.UsageWarning == "" {
-		result.UsageWarning = "上游未返回完整的输入和输出 Token 用量"
-	}
+	result.checkUsageCompleteness()
 	result.recordLogUsage(log)
 	price, warning := a.requestPricing(group, route, channel)
-	if price != nil && price.MultiplierIncluded && !strings.Contains(price.Note, "独立倍率") && (rate.Multiplier == nil || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *rate.Multiplier) {
-		log.CostMicros, log.CostStatus = 0, "unknown"
-		log.CostWarning = "渠道倍率已变化，请重新同步价格"
-		return
+	if price != nil && price.MultiplierIncluded && !price.hasIndependentRate() {
+		if rate.Multiplier == nil || price.AppliedMultiplier == nil || *price.AppliedMultiplier != *rate.Multiplier {
+			log.CostMicros, log.CostStatus, log.CostWarning = 0, "unknown", "渠道倍率已变化，请重新同步价格"
+			return
+		}
+		if rate.GroupID != price.RateGroupID {
+			log.CostMicros, log.CostStatus, log.CostWarning = 0, "unknown", "渠道所属上游分组已变化，请重新同步价格"
+			return
+		}
 	}
 	log.CostMicros, log.CostStatus, log.CostWarning = pricedCost(result, price)
 	if warning != "" {
 		log.CostWarning = warning
 	}
-	if result.UsageWarning != "" {
+	if result.UsageWarning != "" && (price == nil || price.Mode != "request") {
 		log.CostMicros, log.CostStatus, log.CostWarning = 0, "unknown", result.UsageWarning
 	}
 	if price == nil {

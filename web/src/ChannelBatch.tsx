@@ -14,6 +14,7 @@ import {
   type ChannelBatchResult,
   type Group,
 } from "./api";
+import { selectionCheckboxState } from "./channelSelection";
 import { ConfirmDialog } from "./WorkspaceControls";
 
 export function ChannelSelection({
@@ -30,10 +31,11 @@ export function ChannelSelection({
   toggle: (checked: boolean) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
+  const state = selectionCheckboxState(selected, total);
   useEffect(() => {
     if (ref.current)
-      ref.current.indeterminate = selected > 0 && selected < total;
-  }, [selected, total]);
+      ref.current.indeterminate = state.indeterminate;
+  }, [state.indeterminate]);
   return (
     <input
       ref={ref}
@@ -41,7 +43,7 @@ export function ChannelSelection({
       type="checkbox"
       aria-label={label}
       disabled={disabled || total === 0}
-      checked={total > 0 && selected === total}
+      checked={state.checked}
       onChange={(event) => toggle(event.target.checked)}
     />
   );

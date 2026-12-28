@@ -256,12 +256,44 @@ func TestNotificationIndependentRetriesPauseAndDeletion(t *testing.T) {
 	}
 }
 
+func TestNotificationRetryKeepsFutureTimestampAcrossOffsets(t *testing.T) {
+	a := testApp(t)
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sends.Add(1); w.WriteHeader(204) }))
+	defer server.Close()
+	channel := NotificationChannel{Name: "future", Type: "webhook", Enabled: true, URL: a.seal(server.URL), Retries: 3}
+	dueChannel := NotificationChannel{Name: "due", Type: "webhook", Enabled: true, URL: a.seal(server.URL), Retries: 3}
+	alerts := []Alert{{Title: "future", Delivery: "pending"}, {Title: "due", Delivery: "pending"}}
+	if err := a.DB.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Create(&dueChannel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Create(&alerts).Error; err != nil {
+		t.Fatal(err)
+	}
+	deliveries := []NotificationDelivery{
+		{AlertID: &alerts[0].ID, ChannelID: channel.ID, ChannelName: channel.Name, ChannelType: channel.Type, Title: alerts[0].Title, Status: "pending", NextRetryAt: time.Now().Add(time.Hour).In(time.FixedZone("west", -12*60*60))},
+		{AlertID: &alerts[1].ID, ChannelID: dueChannel.ID, ChannelName: dueChannel.Name, ChannelType: dueChannel.Type, Title: alerts[1].Title, Status: "pending", NextRetryAt: time.Now().Add(-time.Minute).In(time.FixedZone("east", (14*60+59)*60))},
+	}
+	if err := a.DB.Create(&deliveries).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DB.Model(&deliveries[1]).Update("next_retry_at", deliveries[1].NextRetryAt.Format(time.RFC3339Nano)).Error; err != nil {
+		t.Fatal(err)
+	}
+	a.deliverAlerts(context.Background())
+	var saved []NotificationDelivery
+	if err := a.DB.Order("id").Find(&saved).Error; err != nil || len(saved) != 2 || saved[0].Status != "pending" || saved[1].Status != "sent" || sends.Load() != 1 {
+		t.Fatalf("notification retry used lexical timestamps: rows=%+v sends=%d err=%v", saved, sends.Load(), err)
+	}
+}
+
 func TestNotificationLegacyMigrationPreservesQueueAndIsIdempotent(t *testing.T) {
 	a := testApp(t)
 	options := object{"notifications_migrated": false, "notification_type": "telegram", "telegram_token": a.seal("123:abcdefghijklmno"), "telegram_chat_id": "-100", "notification_events": jsonString([]string{"low_balance"}), "notification_accounts": jsonString([]uint{7})}
-	if err := a.DB.Model(&Setting{}).Where("id=1").Updates(options).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, options)
 	next := time.Now().Add(time.Hour)
 	alerts := []Alert{{Title: "待重试", Delivery: "pending", Attempts: 3, NextRetryAt: next}, {Title: "已发送", Delivery: "sent", Attempts: 1}}
 	if err := a.DB.Create(&alerts).Error; err != nil {
@@ -402,9 +434,7 @@ func TestNotificationUsesConfiguredHTTPProxy(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer proxy.Close()
-	if err := a.DB.Model(&Setting{}).Where("id=1").Updates(object{"proxy_enabled": true, "proxy_url": a.seal(proxy.URL)}).Error; err != nil {
-		t.Fatal(err)
-	}
+	updateRuntimeSettingForTest(t, a, object{"proxy_enabled": true, "proxy_url": a.seal(proxy.URL)})
 	channel := NotificationChannel{Type: "webhook", UseProxy: true, URL: a.seal("http://notify.invalid/notify")}
 	if err := a.sendNotification(context.Background(), channel, Alert{Title: "仅本地代理测试"}); err != nil || calls.Load() != 1 {
 		t.Fatal("notification bypassed configured proxy", err)

@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Archive, Database, DatabaseZap, Download, FileText, Gauge, Inbox, Info, RefreshCw, RotateCcw, ShieldAlert, Timer, Zap } from "lucide-react";
-import { api, protocolNames, type ChannelRow, type RequestDetail, type RequestLog, type RequestListResult } from "./api";
+import { api, protocolNames, type ChannelRow, type RequestDetail, type RequestFilterOptions, type RequestLog, type RequestListResult } from "./api";
 import RequestMetrics, { CostDetails, RequestStatusBadge } from "./RequestMetrics";
 import JsonBody from "./JsonBody";
+import RequestFilterSelect from "./RequestFilterSelect";
 import { attemptStatusLabel, requestEndLabel } from "./requestEnd";
 import CopyButton from "./CopyButton";
 import GatewayRejections from "./GatewayRejections";
@@ -13,7 +14,8 @@ import RequestRecordSummary from "./RequestRecordSummary";
 import { averageOutputTPS, requestTiming } from "./requestTiming";
 import { formatChannelLabel } from "./workspaceFormat";
 import { requestRecordInitialRange, requestRecordRangeParams, type RequestRecordDateRange } from "./requestRecordSummaryData";
-import { requestCostTooltip, requestRecordTooltipPosition, requestTokenTooltip } from "./requestRecordTooltip";
+import { emptyRequestHistoryFilters, nextHistorySnapshot, requestHistoryParams, requestHistoryPolling, requestPageSize, type HistorySnapshot, type RequestHistoryFilters } from "./requestHistoryFilters";
+import { requestCostTooltip, requestRecordTooltipPosition, requestTokenTooltip, requestUsage } from "./requestRecordTooltip";
 
 type DialogComponent = ComponentType<{ title: string; children: ReactNode; close: () => void }>;
 const active = (row: RequestLog) => row.state === "running" || row.state === "streaming";
@@ -22,8 +24,7 @@ const count = (value: number | undefined) => (value || 0).toLocaleString("zh-CN"
 const requestColumns = ["时间／请求 ID", "模型", "密钥／渠道", "端点／请求", "Token", "费用", "延迟", "IP 地址"];
 const date = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 const clock = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hourCycle: "h23", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-type RequestHistoryFilters = { key: string; model: string; channel: string; protocol: string; request_type: string };
-const emptyRequestHistoryFilters: RequestHistoryFilters = { key: "", model: "", channel: "", protocol: "", request_type: "" };
+const emptyRequestFilterOptions: RequestFilterOptions = { search: [], keys: [], models: [], channels: [] };
 
 function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number; summaryOnly?: boolean; dialog: DialogComponent; close: () => void }) {
   const [value, setValue] = useState<RequestDetail | null>(null);
@@ -110,6 +111,10 @@ function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: R
   const [metricDetail, setMetricDetail] = useState<{ row: RequestLog; kind: "tokens" | "cost" } | null>(null);
   const [hoverDetail, setHoverDetail] = useState<{ row: RequestLog; kind: "tokens" | "cost"; anchor: HTMLButtonElement } | null>(null);
   const hoverDetailId = useId();
+  const rowsByID = new Map(rows.map(row => [row.id, row] as const));
+  const channelsByID = new Map(channels.map(item => [item.channel.id, item.channel.name] as const));
+  const currentRow = (row: RequestLog) => rowsByID.get(row.id) ?? row;
+  const metricRow = metricDetail && currentRow(metricDetail.row);
   return <>
     {rows.length ? <div className="table-scroll" role="region" aria-label="请求明细表" tabIndex={0}>
       <table className="request-table"><thead><tr>
@@ -117,13 +122,13 @@ function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: R
       </tr></thead><tbody>
         {rows.map(row => {
           const pending = active(row);
-          const usageKnown = !row.metrics_version || row.usage_recorded && !row.usage_warning;
-          const channelName = row.channel_name || channels.find(item => item.channel.id === row.channel_id)?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
+          const usage = requestUsage(row);
+          const channelName = row.channel_name || channelsByID.get(row.channel_id) || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
           const channel = formatChannelLabel(channelName, row.account_name);
           const keyName = row.key_name || (row.key_id ? `密钥 #${row.key_id}` : "未记录");
           const first = requestTiming(row).firstWordMS;
-          const outputTPS = usageKnown ? averageOutputTPS(row.output_tokens, row.duration_ms) : null;
-          const cacheHitRate = usageKnown && row.cache_read_recorded && row.input_tokens > 0 ? Math.min(row.cache_read_tokens, row.input_tokens) / row.input_tokens * 100 : null;
+          const outputTPS = averageOutputTPS(usage.output, row.duration_ms);
+          const cacheHitRate = usage.hit;
           const protocol = protocolNames[row.protocol] || row.protocol || "未知协议";
           const upstreamProtocol = protocolNames[row.upstream_protocol] || row.upstream_protocol || "未记录";
           const started = row.started_at || row.created_at;
@@ -166,22 +171,22 @@ function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: R
               <div className="request-table-cell-content">
                 <div className="request-token-cell">
                   <div className="request-token-topline">
-                    {usageKnown ? <>
+                    {usage.input != null || usage.output != null || usage.cacheWrite != null ? <>
                       <div className="request-token-pair">
-                        <span><b aria-hidden="true">↓</b>{count(row.input_tokens)}</span>
+                        <span><b aria-hidden="true">↓</b>{usage.input == null ? usage.missing : count(usage.input)}</span>
                         <span className="request-token-output">
-                          <span><b aria-hidden="true">↑</b>{count(row.output_tokens)}</span>
+                          <span><b aria-hidden="true">↑</b>{usage.output == null ? usage.missing : count(usage.output)}</span>
                           {row.cache_write_tokens > 0 && <span className="request-cache-token request-cache-write" role="img" aria-label={`缓存写入 ${count(row.cache_write_tokens)}`}>
                             <DatabaseZap size={14} aria-hidden="true" />{count(row.cache_write_tokens)}
                           </span>}
                         </span>
                       </div>
                     </> : <div className="request-token-unavailable">
-                      <span>{pending && !row.usage_warning ? "等待用量" : "未提供"}</span>
+                      <span>{usage.missing}</span>
                     </div>}
                     <MetricInfoButton row={row} kind="tokens" tooltipId={hoverDetailId} active={hoverDetail?.anchor.id === `request-tokens-${row.id}`} onShow={anchor => setHoverDetail({ row, kind: "tokens", anchor })} onHide={anchor => setHoverDetail(current => current?.anchor === anchor ? null : current)} onClick={() => setMetricDetail({ row, kind: "tokens" })} />
                   </div>
-                  {usageKnown && <>
+                  {usage.cacheRead != null && <>
                     {row.cache_read_tokens > 0 && <span className="request-cache-token request-cache-read" role="img" aria-label={`缓存读取 ${count(row.cache_read_tokens)}`}>
                       <Database size={14} aria-hidden="true" />{count(row.cache_read_tokens)}
                     </span>}
@@ -217,11 +222,11 @@ function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: R
         })}
       </tbody></table>
     </div> : <div className="request-table-empty" role="status"><Inbox size={48} aria-hidden="true" /><p>{loading ? "正在读取请求记录…" : "暂无匹配的请求记录"}</p></div>}
-    {hoverDetail && <RequestMetricTooltip id={hoverDetailId} row={hoverDetail.row} kind={hoverDetail.kind} anchor={hoverDetail.anchor} />}
+    {hoverDetail && <RequestMetricTooltip id={hoverDetailId} row={currentRow(hoverDetail.row)} kind={hoverDetail.kind} anchor={hoverDetail.anchor} />}
     {selected !== null && <Detail key={`${summaryOnly}-${selected}`} id={selected} summaryOnly={summaryOnly} dialog={dialog} close={() => setSelected(null)} />}
-    {metricDetail && <Dialog title={metricDetail.kind === "tokens" ? "Token 用量明细" : "费用明细"} close={() => setMetricDetail(null)}>
-      {metricDetail.kind === "tokens" ? <TokenDetails row={metricDetail.row} /> : <div className="request-record-cost-detail">
-        {active(metricDetail.row) && !metricDetail.row.cost_detail ? <p className="field-hint">请求仍在进行，费用正在核算。</p> : <CostDetails row={metricDetail.row} pending={active(metricDetail.row)} expanded />}
+    {metricDetail && metricRow && <Dialog title={metricDetail.kind === "tokens" ? "Token 用量明细" : "费用明细"} close={() => setMetricDetail(null)}>
+      {metricDetail.kind === "tokens" ? <TokenDetails row={metricRow} /> : <div className="request-record-cost-detail">
+        {active(metricRow) && !metricRow.cost_detail ? <p className="field-hint">请求仍在进行，费用正在核算。</p> : <CostDetails row={metricRow} pending={active(metricRow)} expanded />}
       </div>}
     </Dialog>}
   </>;
@@ -312,13 +317,13 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
   const [selected,setSelected]=useState<number|null>(null);
   return <RequestIPLocations><div className="table-scroll"><table className="request-preview"><thead><tr><th>开始时间</th><th>模型／渠道</th><th>状态</th><th>Token</th><th>总耗时</th><th className="amount-column">费用估算</th><th>详情</th></tr></thead><tbody>
     {rows.map(row=>{
-      const known=!row.metrics_version || row.usage_recorded && !row.usage_warning;
+      const usage = requestUsage(row);
       const costKnown=!active(row) && row.cost_status!=="unknown";
       return <tr key={row.id}>
         <td>{new Date(row.started_at||row.created_at).toLocaleTimeString("zh-CN",{hour12:false,timeZone:"Asia/Shanghai"})}</td>
         <td><strong className={row.model ? "model-identifier" : undefined} title={row.model}>{row.model||"未指定模型"}</strong><small className="table-sub" title={row.channel_name}>{row.channel_name||"未选择渠道"}</small></td>
         <td><RequestStatusBadge row={row} /></td>
-        <td>{known ? (row.input_tokens+row.output_tokens).toLocaleString("zh-CN") : active(row) ? "等待用量" : "未提供"}</td>
+        <td>{usage.total == null ? usage.missing : count(usage.total)}</td>
         <td>{(row.duration_ms/1000).toFixed(2)} 秒</td>
         <td className="amount-column">{costKnown ? <><span className="financial-number">${(row.cost_micros/1e6).toFixed(6)}</span>{row.cost_status === "partial" && "（部分）"}</> : active(row) ? "等待核算" : "未知"}</td>
         <td><button className="text-button" aria-label={`查看请求 ${row.request_id}`} onClick={()=>setSelected(row.id)}>查看</button></td>
@@ -333,28 +338,28 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
   const [page, setPage] = useState(1);
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [range, setRange] = useState<RequestRecordDateRange>(() => requestRecordInitialRange(new Date()));
-  const [fallback, setFallback] = useState(false);
+  const [fromOverview, setFromOverview] = useState(() => /^(?:req|test)_[\w-]{20}$/.test(initialQuery));
   const summaryOnly = source === "history";
-  const pageSize = summaryOnly ? 50 : 20;
-  const [draft, setDraft] = useState(initialQuery);
+  const pageSize = requestPageSize(summaryOnly);
   const [query, setQuery] = useState(initialQuery);
-  const [filterDraft, setFilterDraft] = useState<RequestHistoryFilters>(emptyRequestHistoryFilters);
+  const [blockedDraft, setBlockedDraft] = useState("");
+  const [blockedQuery, setBlockedQuery] = useState("");
   const [filters, setFilters] = useState<RequestHistoryFilters>(emptyRequestHistoryFilters);
+  const [filterOptions, setFilterOptions] = useState<RequestFilterOptions>(emptyRequestFilterOptions);
+  const historySnapshot = useRef<HistorySnapshot | null>(null);
   const [state, setState] = useState("");
   const [data, setData] = useState<RequestListResult | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const polling = requestHistoryPolling(summaryOnly, page, query, state, filters);
   useEffect(() => {
-    if (draft.trim() === query) return;
-    const timer = setTimeout(() => {setQuery(draft.trim());setPage(1);}, 250);
+    const timer = setTimeout(() => setBlockedQuery(blockedDraft.trim()), 250);
     return () => clearTimeout(timer);
-  }, [draft, query]);
+  }, [blockedDraft]);
   useEffect(() => {
-    if (JSON.stringify(filterDraft) === JSON.stringify(filters)) return;
-    const timer = setTimeout(() => { setFilters(filterDraft); setPage(1); }, 250);
-    return () => clearTimeout(timer);
-  }, [filterDraft, filters]);
-  const polling = !summaryOnly || (page === 1 && !query && !state);
+    historySnapshot.current = null;
+    setFilterOptions(emptyRequestFilterOptions);
+  }, [range, source]);
   useEffect(() => {
     if (source === "blocked") return;
     setData(null);
@@ -367,11 +372,11 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
       pending = true;
       setLoading(true);
       try {
-		const params = new URLSearchParams({ q: query, state, ...filters, ...requestRecordRangeParams(range), page: String(page), page_size: String(pageSize) });
+        const dates = requestRecordRangeParams(range);
+        const params = requestHistoryParams(summaryOnly, page, query, state, filters, dates, fromOverview);
         const value = await api<RequestListResult>(`/${summaryOnly ? "request-summaries" : "requests"}?${params}`, "GET", undefined, signal);
         if (signal.aborted) return;
-        if (!summaryOnly && !state && !value.total && query === initialQuery && /^(?:req|test)_[\w-]{20}$/.test(query) && !fallback) {
-          setFallback(true);
+        if (fromOverview && !summaryOnly && !value.total) {
           setSource("history");
           setData(null);
           return;
@@ -380,47 +385,63 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
         if (page > lastPage) { setPage(lastPage); return; }
         setData(value);
         setError("");
-      } catch (error) { if (!signal.aborted) { setData(null); setError((error as Error).message); } }
+        if (!summaryOnly) {
+          setFilterOptions(value.options ?? emptyRequestFilterOptions);
+        } else {
+          const scope = new URLSearchParams({ source: "history", ...dates });
+          const snapshot = nextHistorySnapshot(historySnapshot.current, `${scope}:${revision}:${refreshRevision}`, value, polling, Date.now());
+          if (snapshot) {
+            const options = await api<RequestFilterOptions>(`/request-filter-options?${scope}`, "GET", undefined, signal);
+            if (signal.aborted) return;
+            historySnapshot.current = snapshot;
+            setFilterOptions(options);
+          }
+        }
+      } catch (error) { if (!signal.aborted) setError((error as Error).message); }
       finally { pending = false; if (!signal.aborted) setLoading(false); }
     }
     void load();
     const timer = polling ? window.setInterval(() => { if (!document.hidden) void load(); }, 2000) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [query, state, filters, revision, refreshRevision, summaryOnly, page, pageSize, range, source, initialQuery, fallback, polling]);
+  }, [query, state, filters, revision, refreshRevision, summaryOnly, page, pageSize, range, source, fromOverview, polling]);
   const requestIPs = data?.items.flatMap(row => row.client_ip ? [row.client_ip] : []) ?? [];
-  const hasFilters = !!draft || !!state || Object.values(filterDraft).some(Boolean);
-  const updateFilter = (name: keyof RequestHistoryFilters, value: string) => {
-    setFilterDraft(current => ({ ...current, [name]: value }));
+  const hasFilters = source === "blocked" ? !!blockedDraft : !!query || !!state || Object.values(filters).some(Boolean);
+  const restartFiltering = () => {
+    setFromOverview(false);
     setPage(1);
   };
+  const updateFilter = (name: keyof RequestHistoryFilters, value: string) => {
+    setFilters(current => ({ ...current, [name]: value }));
+    restartFiltering();
+  };
   return <div className="request-history">
-    <RequestRecordSummary revision={revision + refreshRevision} range={range} onRangeChange={next => { setRange(next); setPage(1); setData(null); }} />
+    <RequestRecordSummary revision={revision + refreshRevision} range={range} onRangeChange={next => { setRange(next); restartFiltering(); setData(null); }} />
     <RequestIPLocations key={String(summaryOnly)}>
     <section className="panel request-details-panel" aria-label="请求明细">
       <div className="request-source-tabs" role="group" aria-label="请求记录来源">
         {([["recent", "近期与正文", FileText], ["history", "历史摘要", Archive], ["blocked", "网关拦截", ShieldAlert]] as const).map(([id, label, Icon]) =>
           <button type="button" key={id} aria-pressed={source === id} onClick={() => {
             if (source === id) return;
-            setSource(id); setPage(1); setState(""); setData(null); setError("");
+            setSource(id); restartFiltering(); setState(""); setData(null); setError("");
           }}><Icon size={16} aria-hidden="true" />{label}</button>)}
       </div>
       <div className="request-toolbar">
         <div className="request-filter-fields">
           <label className="request-filter-field request-search-field">
             <span>搜索</span>
-            <SearchInput id="request-record-search" aria-label="搜索请求记录" placeholder={source === "blocked" ? "状态、IP、密钥、原因或拦截编号" : "IP、模型、渠道、密钥或请求编号"} value={draft} onValueChange={value => {setDraft(value);setPage(1);}} />
+            {source === "blocked" ? <SearchInput id="request-record-search" aria-label="搜索请求记录" placeholder="状态、IP、密钥、原因或拦截编号" value={blockedDraft} onValueChange={setBlockedDraft} /> : <RequestFilterSelect id="request-record-search" label="搜索请求记录" all="全部搜索项" values={filterOptions.search} selected={query} onChange={value => { setQuery(value); restartFiltering(); }} />}
           </label>
           {source !== "blocked" && <>
-            <label className="request-filter-field"><span>调用密钥</span><SearchInput aria-label="按调用密钥筛选" placeholder="输入密钥名称" value={filterDraft.key} onValueChange={value => updateFilter("key", value)} /></label>
-            <label className="request-filter-field"><span>模型</span><SearchInput aria-label="按模型筛选" placeholder="输入模型名称" value={filterDraft.model} onValueChange={value => updateFilter("model", value)} /></label>
-            <label className="request-filter-field"><span>渠道</span><SearchInput aria-label="按渠道筛选" placeholder="输入渠道名称" value={filterDraft.channel} onValueChange={value => updateFilter("channel", value)} /></label>
-            <label className="request-filter-field"><span>请求类型</span><select aria-label="按请求类型筛选" value={filterDraft.request_type} onChange={event => updateFilter("request_type", event.target.value)}>
+            <label className="request-filter-field"><span>调用密钥</span><RequestFilterSelect label="按调用密钥筛选" all="全部密钥" values={filterOptions.keys} selected={filters.key} onChange={value => updateFilter("key", value)} /></label>
+            <label className="request-filter-field"><span>模型</span><RequestFilterSelect label="按模型筛选" all="全部模型" values={filterOptions.models} selected={filters.model} onChange={value => updateFilter("model", value)} /></label>
+            <label className="request-filter-field"><span>渠道</span><RequestFilterSelect label="按渠道筛选" all="全部渠道" values={filterOptions.channels} selected={filters.channel} onChange={value => updateFilter("channel", value)} /></label>
+            <label className="request-filter-field"><span>请求类型</span><select aria-label="按请求类型筛选" value={filters.request_type} onChange={event => updateFilter("request_type", event.target.value)}>
               <option value="">全部类型</option><option value="stream">流式</option><option value="sync">非流式</option>
             </select></label>
-            <label className="request-filter-field"><span>接入协议</span><select aria-label="按接入协议筛选" value={filterDraft.protocol} onChange={event => updateFilter("protocol", event.target.value)}>
+            <label className="request-filter-field"><span>接入协议</span><select aria-label="按接入协议筛选" value={filters.protocol} onChange={event => updateFilter("protocol", event.target.value)}>
               <option value="">全部协议</option>{Object.entries(protocolNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}<option value="unknown">未知协议</option>
             </select></label>
-            <label className="request-filter-field request-state-field"><span>状态</span><select aria-label="筛选请求状态" value={state} onChange={event => {setState(event.target.value);setPage(1);}}>
+            <label className="request-filter-field request-state-field"><span>状态</span><select aria-label="筛选请求状态" value={state} onChange={event => { setState(event.target.value); restartFiltering(); }}>
               <option value="">全部状态</option>{!summaryOnly && <option value="running">进行中</option>}<option value="completed">已完成</option><option value="failed">失败</option><option value="cancelled">客户端断开</option>
             </select></label>
           </>}
@@ -428,14 +449,16 @@ export default function RequestHistory({ channels, dialog, revision, initialQuer
         <div className="request-toolbar-actions">
           <button className="secondary" type="button" onClick={() => setRefreshRevision(current => current + 1)}><RefreshCw size={14} aria-hidden="true" />刷新</button>
           <button className="secondary" type="button" disabled={!hasFilters} onClick={() => {
-            setDraft(""); setQuery(""); setFilterDraft(emptyRequestHistoryFilters); setFilters(emptyRequestHistoryFilters); setState(""); setPage(1);
+            if (source === "blocked") { setBlockedDraft(""); setBlockedQuery(""); return; }
+            setQuery(""); setFilters(emptyRequestHistoryFilters); setState(""); restartFiltering();
           }}><RotateCcw size={14} aria-hidden="true" />重置</button>
           {source !== "blocked" && requestIPs.length > 0 && <RequestIPLookupToolbar ips={requestIPs} />}
         </div>
       </div>
-      {source === "blocked" ? <GatewayRejections query={query} revision={revision + refreshRevision} /> : <>
-        {fallback && summaryOnly && query === initialQuery && <p className="field-hint" role="status">近期缓存中未找到此请求，已切换至历史摘要。</p>}
+      {source === "blocked" ? <GatewayRejections query={blockedQuery} revision={revision + refreshRevision} /> : <>
+        {fromOverview && summaryOnly && <p className="field-hint" role="status">近期缓存中未找到此请求，已切换至历史摘要。</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
+        {summaryOnly && (data?.data_warning || filterOptions.data_warning) && <p className="field-hint" role="status">{data?.data_warning || filterOptions.data_warning}</p>}
         <RequestIPLookupError />
         <RequestList rows={data?.items ?? []} channels={channels} dialog={dialog} summaryOnly={summaryOnly} loading={!data && loading} />
         {(data?.total ?? 0) > 0 && <div className="request-pagination">

@@ -121,7 +121,7 @@ func (a *App) processDataImport(c *gin.Context, apply bool) {
 	if slices.Contains(selected, "settings") {
 		result.Warnings = append(result.Warnings, "已选择系统设置：确认导入后将替换当前通知、采集参数与历史保留设置。管理员密码和登录会话保留。")
 	}
-	err = a.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+	merge := func(tx *gorm.DB) error {
 		revision, err := transferRevision(tx)
 		if err != nil {
 			return err
@@ -138,10 +138,20 @@ func (a *App) processDataImport(c *gin.Context, apply bool) {
 			return errTransferPreview
 		}
 		return nil
-	})
+	}
+	if apply && slices.Contains(selected, "settings") {
+		err = a.updateRuntimeOptions(func() error {
+			return a.DB.WithContext(c.Request.Context()).Transaction(merge)
+		})
+	} else {
+		err = a.DB.WithContext(c.Request.Context()).Transaction(merge)
+	}
 	if err != nil && !errors.Is(err, errTransferPreview) {
 		fail(c, 409, err.Error())
 		return
+	}
+	if apply {
+		a.invalidateGatewayConfig()
 	}
 	c.JSON(200, result)
 }

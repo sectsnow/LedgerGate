@@ -78,6 +78,9 @@ func TestRequestClientIPPersistenceAndUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 在隔离测试库中还原升级前的表结构。
+	if err := a.DB.Exec("DROP INDEX IF EXISTS idx_request_summaries_client_ip").Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"request_logs", "request_summaries"} {
 		if err := a.DB.Exec("ALTER TABLE " + table + " DROP COLUMN client_ip").Error; err != nil {
 			t.Fatal(err)

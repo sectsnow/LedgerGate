@@ -36,6 +36,7 @@ func (a *App) deleteGroupRoute(c *gin.Context) {
 		fail(c, 500, "移除路由失败，请重试")
 		return
 	}
+	a.invalidateGatewayConfig()
 	a.mu.Lock()
 	delete(a.groupRouting, id)
 	delete(a.weights, uint(routeID))

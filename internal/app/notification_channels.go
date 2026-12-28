@@ -107,31 +107,33 @@ func validateNotificationConfig(channel NotificationChannel, requireCredentials 
 }
 
 func (a *App) migrateNotifications() error {
-	return a.DB.Transaction(func(tx *gorm.DB) error {
-		var setting Setting
-		if err := tx.First(&setting, 1).Error; err != nil {
-			return err
-		}
-		if setting.NotificationsMigrated {
-			return nil
-		}
-		if notificationConfigured(setting) {
-			channel := a.legacyNotificationChannel(setting)
-			if channel.Type == "" {
-				channel.Type = "webhook"
-			}
-			if err := tx.Create(&channel).Error; err != nil {
+	return a.updateRuntimeOptions(func() error {
+		return a.DB.Transaction(func(tx *gorm.DB) error {
+			var setting Setting
+			if err := tx.First(&setting, 1).Error; err != nil {
 				return err
 			}
-			// 继承原队列的尝试次数和重试时间，历史已送达记录不会再次发送。
-			if err := tx.Exec(`INSERT INTO notification_deliveries
+			if setting.NotificationsMigrated {
+				return nil
+			}
+			if notificationConfigured(setting) {
+				channel := a.legacyNotificationChannel(setting)
+				if channel.Type == "" {
+					channel.Type = "webhook"
+				}
+				if err := tx.Create(&channel).Error; err != nil {
+					return err
+				}
+				// 继承原队列的尝试次数和重试时间，历史已送达记录不会再次发送。
+				if err := tx.Exec(`INSERT INTO notification_deliveries
 				(alert_id, channel_id, channel_name, channel_type, title, status, error, attempts, next_retry_at, created_at, updated_at)
 				SELECT id, ?, ?, ?, title, delivery, delivery_error, attempts, next_retry_at, created_at, ?
 				FROM alerts WHERE delivery IN ('pending', 'sent', 'failed')`, channel.ID, channel.Name, channel.Type, time.Now()).Error; err != nil {
-				return err
+					return err
+				}
 			}
-		}
-		return tx.Model(&setting).Updates(object{"notifications_migrated": true, "webhook_url": "", "webhook_secret": "", "telegram_token": "", "telegram_chat_id": "", "notification_accounts": "[]", "notification_events": "[]"}).Error
+			return tx.Model(&setting).Updates(object{"notifications_migrated": true, "webhook_url": "", "webhook_secret": "", "telegram_token": "", "telegram_chat_id": "", "notification_accounts": "[]", "notification_events": "[]"}).Error
+		})
 	})
 }
 
@@ -431,7 +433,8 @@ func updateAlertDelivery(tx *gorm.DB, alertID uint) error {
 
 func (a *App) deliverAlerts(ctx context.Context) {
 	rows := []NotificationDelivery{}
-	if a.DB.Where("status = ? AND alert_id IS NOT NULL AND next_retry_at <= ? AND channel_id IN (?)", "pending", time.Now(), a.DB.Model(&NotificationChannel{}).Select("id").Where("enabled = ?", true)).Order("next_retry_at, id").Limit(10).Find(&rows).Error != nil {
+	now := time.Now()
+	if a.DB.Where("status = ? AND alert_id IS NOT NULL AND next_retry_at < ? AND julianday(next_retry_at) <= julianday(?) AND channel_id IN (?)", "pending", scheduledTimeUpperBound(now), now, a.DB.Model(&NotificationChannel{}).Select("id").Where("enabled = ?", true)).Order("julianday(next_retry_at), id").Limit(10).Find(&rows).Error != nil {
 		return
 	}
 	for _, row := range rows {

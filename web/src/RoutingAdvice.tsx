@@ -53,6 +53,7 @@ export default function RoutingAdvice({ group, channels, runtime, disabled, dial
       <p className="field-hint">近 7 天，按同一统一模型的实际尝试比较。至少 20 个已完成或失败的样本才参与排序。</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
+      {trend?.data_warning && <p className="field-hint" role="status">{trend.data_warning}</p>}
       {trendError && <p className="field-hint">渠道趋势暂不可用：{trendError}。路由建议仍基于请求质量统计。</p>}
       {trend && <div className="routing-quality-trend">
         <h3>近 {trend.coverage_days} 天渠道质量样本</h3>
