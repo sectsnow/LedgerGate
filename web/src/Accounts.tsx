@@ -7,6 +7,7 @@ import AccountLogoEditor from "./AccountLogoEditor";
 import AccountTokenField from "./AccountTokenField";
 import { AnnouncementList } from "./MonitorActivity";
 import { Badge, Button, ConfirmDialog, Dialog, Empty, Field, SearchInput } from "./WorkspaceControls";
+import { yuan } from "./cny";
 import { financialAmount } from "./WorkspaceStats";
 import { date, multiplier, relativeTime } from "./workspaceFormat";
 
@@ -94,6 +95,18 @@ function AccountSections({ rows, limit, children }: {
   })}</div>;
 }
 
+type AccountAmounts = Pick<Account, "currency" | "balance" | "today_used" | "used" | "cny_rate" | "cny_stale" | "today_cny" | "used_cny">;
+function AccountAmount({ row, field }: {
+  row: AccountAmounts;
+  field: "balance" | "today_used" | "used";
+}) {
+  const value = row[field];
+  const converted = field === "balance"
+    ? value != null && row.cny_rate != null ? value * row.cny_rate : null
+    : field === "used" ? row.used_cny : row.today_cny;
+  return <>{financialAmount(value, row.currency)}{converted != null && <small className="table-sub">≈ {yuan(converted)}{row.cny_stale && "（旧比例）"}</small>}</>;
+}
+
 function AccountCard({
   row,
   monitor,
@@ -139,17 +152,18 @@ function AccountCard({
       <dl className="account-balances">
         <div className="account-balance">
           <dt>账户余额{account.currency && ` · ${account.currency}`}</dt>
-          <dd className="financial-number" data-negative={account.balance != null && account.balance < 0}>{financialAmount(account.balance, account.currency)}</dd>
+          <dd className="financial-number" data-negative={account.balance != null && account.balance < 0}><AccountAmount row={account} field="balance" /></dd>
         </div>
         <div>
           <dt>今日消费</dt>
-          <dd className="financial-number">{financialAmount(account.today_used, account.currency)}</dd>
+          <dd className="financial-number"><AccountAmount row={account} field="today_used" /></dd>
         </div>
         <div>
           <dt>累计消费</dt>
-          <dd className="financial-number">{financialAmount(account.used, account.currency)}</dd>
+          <dd className="financial-number"><AccountAmount row={account} field="used" /></dd>
         </div>
       </dl>
+      {account.cny_mode && <p className="field-hint">人民币估算 · {account.cny_mode === "manual" ? "手动" : "自动"} · {account.cny_rate == null ? "等待充值比例" : `1 站内美元 ≈ ${yuan(account.cny_rate)}`}{account.cny_stale && (account.cny_rate == null ? " · 获取失败" : " · 比例已过期，沿用旧值")} · 余额按当前比例折算，消费按采集时比例折算</p>}
       <div className="account-meta">
         <span className="account-check-time">
           {account.checked_at ? (
@@ -359,6 +373,9 @@ export function AccountForm({
     username: "",
     user_id: "",
     currency: "USD",
+    cny_mode: "",
+    cny_rate: null,
+    payment_currency: "",
     quota_per_unit: 500000,
     low_balance: 0,
     block_empty: false,
@@ -394,7 +411,9 @@ export function AccountForm({
             await api(
               row ? `/accounts/${row.account.id}` : "/accounts",
               row ? "PUT" : "POST",
-              form,
+              { ...form, cny_mode: form.currency === "USD" ? form.cny_mode : "",
+                payment_currency: form.cny_mode === "auto" && form.currency === "USD" ? form.payment_currency : "",
+                cny_rate: form.cny_mode === "manual" ? form.cny_rate : null },
             );
             await saved();
             close();
@@ -539,7 +558,7 @@ export function AccountForm({
               </div>
             </>
           )}
-          <Field label="余额单位" hint="按上游实际计价单位选择，不进行汇率换算。">
+          <Field label="余额单位" hint="标准 NewAPI 和 Sub2API 均选 USD。低余额告警仍按此单位计算。">
             <select
               value={customCurrency ? "__custom__" : form.currency}
               onChange={event => {
@@ -553,6 +572,23 @@ export function AccountForm({
             </select>
           </Field>
           {customCurrency && <Field label="自定义余额单位"><input required maxLength={20} value={form.currency} onChange={event => set("currency", event.target.value)} placeholder="例如 额度" /></Field>}
+          {form.currency === "USD" && <>
+            <Field label="人民币成本换算" hint="只用于成本估算，不改变渠道倍率和密钥预算。">
+              <select value={form.cny_mode} onChange={event => { set("cny_mode", event.target.value); set("payment_currency", ""); }}>
+                <option value="">关闭</option>
+                <option value="manual">手动设置</option>
+                <option value="auto">自动获取充值比例</option>
+              </select>
+            </Field>
+            {form.cny_mode === "manual" && <Field label="每 1 站内美元的人民币成本" hint="实付人民币 ÷ 到账额度。例如 100 元到账 100 美元填 1，720 元到账 100 美元填 7.2。">
+              <input required type="number" step="any" min="0.000001" max="1000000" value={form.cny_rate ?? ""} onChange={event => set("cny_rate", event.target.value === "" ? null : Number(event.target.value))} />
+            </Field>}
+            {form.cny_mode === "auto" && <Field label="充值支付币种" hint={`采集时读取${form.kind === "newapi" ? " NewAPI 基础充值单价" : " Sub2API 余额充值倍率的倒数"}。不含折扣、赠金及手续费，其他币种请手动设置。`}>
+              <select required value={form.payment_currency} onChange={event => set("payment_currency", event.target.value)}>
+                <option value="">请选择</option><option value="CNY">确认以人民币充值</option>
+              </select>
+            </Field>}
+          </>}
           <Field label="余额阈值（低于此值发告警，0 = 不告警）">
             <input
               required
@@ -633,15 +669,7 @@ export function AccountDetail({
 }) {
   const [tab, setTab] = useState("history");
   const [history, setHistory] = useState<
-    {
-      id: number;
-      balance: number | null;
-      used: number | null;
-      today_used: number | null;
-      currency: string;
-      status: string;
-      created_at: string;
-    }[]
+    (AccountAmounts & Pick<Account, "id" | "status"> & { created_at: string })[]
   >([]);
   const [error, setError] = useState("");
   const [announcements, setAnnouncements] = useState<AnnouncementPage | null>(null);
@@ -709,10 +737,10 @@ export function AccountDetail({
                 <tr key={row.id}>
                   <td>{date(row.created_at)}</td>
                   <td className="financial-number amount-column">
-                    {financialAmount(row.balance, row.currency)}
+                    <AccountAmount row={row} field="balance" />
                   </td>
-                  <td className="financial-number amount-column">{financialAmount(row.today_used, row.currency)}</td>
-                  <td className="financial-number amount-column">{financialAmount(row.used, row.currency)}</td>
+                  <td className="financial-number amount-column"><AccountAmount row={row} field="today_used" /></td>
+                  <td className="financial-number amount-column"><AccountAmount row={row} field="used" /></td>
                   <td>
                     <Badge status={row.status} />
                   </td>

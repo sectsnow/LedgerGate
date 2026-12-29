@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpRight, Check, LoaderCircle, Palette, Pin, Minimize2, RefreshCw, Settings, X } from "lucide-react";
 import logo from "../src-tauri/icons/icon.png";
+import { yuan, cnyCoverage } from "../../web/src/cny";
 import { finances, percentage, periodMetrics, type Overview, type Trend } from "./summary";
 import { widgetAlerts } from "./alerts";
 import { dashboardPages, type DashboardPage } from "./dashboard";
@@ -37,7 +38,8 @@ function TrendChart({ title, rows, value, format, tone = "traffic" }: { title: s
   const width = 320;
   const height = 92;
   const pad = 9;
-  const max = Math.max(...values, 1);
+  const peak = Math.max(...values);
+  const max = Math.max(peak, 1);
   const x = (index: number) => trend.length <= 1 ? width / 2 : pad + (index * (width - pad * 2)) / (trend.length - 1);
   const y = (item: number) => height - pad - (item / max) * (height - pad * 2);
   const segments: string[] = [];
@@ -54,7 +56,7 @@ function TrendChart({ title, rows, value, format, tone = "traffic" }: { title: s
   if (segment.length) segments.push(segment.join(" "));
   const labels = [trend[0]?.date.slice(5), trend[Math.floor((trend.length - 1) / 2)]?.date.slice(5), trend[trend.length - 1]?.date.slice(5)];
   return <div className="trend-card">
-    <div className="trend-heading"><strong>{title}</strong><span>峰值 {format(max)}</span></div>
+    <div className="trend-heading"><strong>{title}</strong><span>峰值 {format(peak)}</span></div>
     <svg className="trend-chart" data-tone={tone} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${title}走势图`}>
       <line x1={pad} x2={width - pad} y1={height - pad} y2={height - pad} />
       <line x1={pad} x2={width - pad} y1={height / 2} y2={height / 2} />
@@ -70,6 +72,7 @@ export default function App() {
   const [server, setServer] = useState("");
   const [token, setToken] = useState("");
   const [editing, setEditing] = useState(false);
+  const [rankCNY, setRankCNY] = useState(false);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [lastSuccess, setLastSuccess] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -244,8 +247,14 @@ export default function App() {
   const input = period?.input_tokens ?? (legacy && days === 1 ? overview?.input_tokens : null);
   const output = period?.output_tokens ?? (legacy && days === 1 ? overview?.output_tokens : null);
   const requests = period?.requests ?? (legacy && days === 1 ? overview?.requests : null);
-  const estimatedCost = period && !(period.requests > 0 && period.cost_unknown_requests >= period.requests)
+  const dollarCost = period && !(period.requests > 0 && period.cost_unknown_requests >= period.requests)
     ? `$${(period.cost_micros / 1_000_000).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 })}` : "—";
+  const yuanCost = period?.cny_known && period.cny_micros != null ? `≈ ${yuan(period.cny_micros / 1e6)}` : "";
+  const hasCNY = !!yuanCost;
+  const sortCNY = rankCNY && hasCNY;
+  const yuanFirst = display.prefs.preferCNY && hasCNY;
+  const estimatedCost = <><strong>{yuanFirst ? yuanCost : dollarCost}</strong>
+    {hasCNY && <small className="detail-line">{yuanFirst ? dollarCost : yuanCost}</small>}</>;
   const averageTokens = period && period.requests > 0 ? Math.round((period.input_tokens + period.output_tokens) / period.requests) : null;
   const errorRate = period && period.requests > 0 ? `${((period.errors / period.requests) * 100).toLocaleString("zh-CN", { maximumFractionDigits: 1 })}%` : "—";
   const {issues, notes, snapshotStale} = widgetAlerts(overview, days, error || display.error, lastSuccess, now);
@@ -287,13 +296,14 @@ export default function App() {
           {view !== "accounts" && <div className="period-bar"><div><span className="eyebrow">{view === "ranking" ? "排行统计" : view === "analysis" ? "用量分析" : "统计周期"}</span><small className="period-date">{overview ? `${overview.date} · 北京时间` : "北京时间"}</small></div><div className="period-tabs" role="group" aria-label="统计周期">{([[1, "今日"], [7, "近 7 天"], [30, "近 30 天"]] as const).map(([value, label]) => <button key={value} type="button" className={days === value ? "selected" : ""} aria-pressed={days === value} disabled={legacy && value !== 1} onClick={() => setDays(value)}>{label}</button>)}</div></div>}
         </div>
         {(view === "overview" || view === "accounts") && <OverviewSection id="assets" title="账户资产" meta={"上游采集 · 今日消费"} collapsible={view === "overview"} collapsed={reading.collapsed.includes("assets")} onCollapse={collapseSection}>
-          <AccountAssets overview={overview} now={now} />
+          <AccountAssets overview={overview} now={now} preferCNY={display.prefs.preferCNY} />
           <button type="button" className="section-open" onClick={()=>openDashboard("accounts")}>在控制台查看账户 →</button>
         </OverviewSection>}
         {view === "overview" && <OverviewSection id="usage" title="用量概览" meta={days === 1 ? "今日" : `近 ${days} 天`} collapsible={view === "overview"} collapsed={reading.collapsed.includes("usage")} onCollapse={collapseSection}>
           <div className="hero token-summary"><span>Token 总量</span><strong>{input != null && output != null ? count(input + output) : "—"}</strong><small>{input != null && output != null ? `输入 ${count(input)}  ·  输出 ${count(output)}` : "等待读取用量"}</small></div>
-          <div className="quick-stats"><div><span>请求</span><strong>{requests != null ? count(requests) : "—"}</strong></div><div data-tone={period?.errors ? "danger" : undefined}><span>错误</span><strong>{period ? count(period.errors) : "—"}</strong></div><div data-tone="cost"><span>费用估算</span><strong>{estimatedCost}</strong></div></div>
-          {metrics && <div className="quick-stats"><div title="仅代表有效缓存样本；覆盖率见下方分析区。"><span>缓存命中率</span><strong>{percentage(metrics.cacheHitRate)}</strong></div><div title="仅代表有尝试统计的请求；覆盖率见下方分析区。"><span>首次成功率</span><strong>{percentage(metrics.firstSuccessRate)}</strong></div><div><span>费用覆盖率</span><strong>{percentage(metrics.costCoverage)}</strong></div></div>}
+          <div className="quick-stats"><div><span>请求</span><strong>{requests != null ? count(requests) : "—"}</strong></div><div data-tone={period?.errors ? "danger" : undefined}><span>错误</span><strong>{period ? count(period.errors) : "—"}</strong></div><div data-tone="cost"><span>费用估算</span>{estimatedCost}</div></div>
+          {metrics && <div className="quick-stats"><div title="仅代表有效缓存样本；覆盖率见下方分析区。"><span>缓存命中率</span><strong>{percentage(metrics.cacheHitRate)}</strong></div><div title="仅代表有尝试统计的请求；覆盖率见下方分析区。"><span>首次成功率</span><strong>{percentage(metrics.firstSuccessRate)}</strong></div><div><span>美元费用覆盖率</span><strong>{percentage(metrics.costCoverage)}</strong></div></div>}
+          {period && hasCNY && <p className="detail-line">{cnyCoverage(period, period.requests)}</p>}
           {period && <p className="detail-line">缓存读取 {count(period.cache_read_tokens)} · 写入 {count(period.cache_write_tokens)}{period.cost_unknown_requests > 0 && ` · ${count(period.cost_unknown_requests)} 次费用未知`}{!!period.cost_partial_requests && ` · ${count(period.cost_partial_requests)} 次仅计入已知费用`}</p>}
           {period && period.retention_days < days && <p className="notice">请求汇总保留 {period.retention_days} 天，当前周期可能不完整。</p>}
           {legacy && <p className="notice">当前服务仅支持今日概览，升级 LedgerGate 后可查看周期汇总和排行。</p>}
@@ -304,10 +314,14 @@ export default function App() {
           <p className="detail-line">仅当前异常计入关注数量；周期统计保留在此，不会触发额外采集。</p>
           <button type="button" className="section-open" onClick={()=>openDashboard("monitor/alerts")}>在控制台查看监控记录 →</button>
         </OverviewSection>}
-        {(view === "overview" || view === "ranking") && <OverviewSection id="ranking" title="模型与渠道排行" meta={"前 5 · 按 Token"} collapsible={view === "overview"} collapsed={reading.collapsed.includes("ranking")} onCollapse={collapseSection}>
-          {([ ["模型排行", period?.models, "usage"], ["渠道排行", period?.channels, "traffic"] ] as const).map(([title, items, tone]) => <section className="section ranking" data-tone={tone} key={title}>
-            <div className="section-title"><h2>{title}</h2><span>前 5 · 按 Token</span></div>
-            {items?.length ? <ol>{items.map((item, index) => <li key={`${item.name}-${index}`}><span className="rank-index">{index + 1}</span><span className="rank-name" title={item.name}>{item.name}</span><span className="rank-value" title={`${count(item.tokens)} Token · ${count(item.requests)} 次请求`}>{compact(item.tokens)} <small>· {count(item.requests)} 次</small></span></li>)}</ol> : <p className="empty">{legacy ? "升级服务后可查看" : period ? "暂无统计数据" : "等待读取统计"}</p>}
+        {(view === "overview" || view === "ranking") && <OverviewSection id="ranking" title="模型与渠道排行" meta={sortCNY ? "前 5 · 按已折算金额" : "前 5 · 按 Token"} collapsible={view === "overview"} collapsed={reading.collapsed.includes("ranking")} onCollapse={collapseSection}>
+          {hasCNY && <div className="period-tabs" role="group" aria-label="排行指标">
+            <button type="button" className={!sortCNY ? "selected" : ""} aria-pressed={!sortCNY} onClick={() => setRankCNY(false)}>Token</button>
+            <button type="button" className={sortCNY ? "selected" : ""} aria-pressed={sortCNY} onClick={() => setRankCNY(true)}>人民币估算</button>
+          </div>}
+          {([ ["模型排行", sortCNY ? period?.cny_models : period?.models, "usage"], ["渠道排行", sortCNY ? period?.cny_channels : period?.channels, "traffic"] ] as const).map(([title, items, tone]) => <section className="section ranking" data-tone={tone} key={title}>
+            <div className="section-title"><h2>{title}</h2><span>{sortCNY ? "已折算次数 / 请求数" : "前 5 · 按 Token"}</span></div>
+            {items?.length ? <ol>{items.map((item, index) => <li key={`${item.name}-${index}`}><span className="rank-index">{index + 1}</span><span className="rank-name" title={item.name}>{item.name}</span><span className="rank-value" title={`${count(item.tokens)} Token · ${count(item.requests)} 次请求`}>{sortCNY ? yuan(item.cny_micros! / 1e6) : compact(item.tokens)} <small>· {sortCNY ? `${item.cny_known}/${item.requests} 次${item.cny_partial ? "（部分）" : ""}` : `${count(item.requests)} 次`}</small></span></li>)}</ol> : <p className="empty">{legacy ? "升级服务后可查看" : period ? "暂无统计数据" : "等待读取统计"}</p>}
           </section>)}
           <button type="button" className="section-open" onClick={()=>openDashboard("analytics/summary")}>在控制台查看完整排行 →</button>
         </OverviewSection>}
@@ -318,12 +332,14 @@ export default function App() {
             <div data-tone="usage"><span>平均 Token / 请求</span><strong>{averageTokens != null ? count(averageTokens) : "—"}</strong></div>
             <div data-tone={period.errors ? "danger" : undefined}><span>错误率</span><strong>{errorRate}</strong></div>
             <div data-tone={period.cost_unknown_requests || period.cost_partial_requests ? "cost" : undefined}><span>费用核算</span><strong>{count(period.cost_unknown_requests)} 次未知{period.cost_partial_requests ? ` · ${count(period.cost_partial_requests)} 次部分` : ""}</strong></div>
-            <div data-tone="cost"><span>费用估算</span><strong>{estimatedCost}</strong></div>
+            <div data-tone="cost"><span>费用估算</span>{estimatedCost}</div>
           </div> : <p className="empty">{legacy ? "升级服务后可查看用量分析" : "等待读取统计"}</p>}
+          {period && hasCNY && <p className="detail-line">{cnyCoverage(period, period.requests)}</p>}
           {period && <UsageInsights period={period} collapsed={reading.collapsed} onCollapse={collapseSection} openDashboard={openDashboard} />}
           {period && <div className="trend-grid">
             <TrendChart title="请求趋势" rows={period.trend ?? []} value={row => row.requests} format={count} />
             <TrendChart title="Token 趋势" rows={period.trend ?? []} value={row => row.input_tokens + row.output_tokens} format={count} tone="usage" />
+            {hasCNY && <TrendChart title="人民币估算趋势" rows={(period.trend ?? []).map(row => ({ ...row, available: row.available && !!row.cny_known }))} value={row => row.cny_micros ?? 0} format={micros => yuan(micros / 1e6)} />}
           </div>}
         </OverviewSection>}
         {view !== "overview" && period && period.retention_days < days && <p className="notice">请求汇总保留 {period.retention_days} 天，当前周期可能不完整。</p>}

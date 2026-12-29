@@ -7,8 +7,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var requestDayColumns = []string{"requests", "errors", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write1h_tokens", "cache_sample_requests", "cache_sample_input_tokens", "cache_sample_read_tokens", "cache_hit_requests", "cache_write_sample_requests", "cost_micros", "cost_unknown_requests", "cost_partial_requests", "cost_partial_micros"}
-var requestHourColumns = []string{"requests", "errors", "successes", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write1h_tokens", "cache_sample_requests", "cache_sample_input_tokens", "cache_sample_read_tokens", "cache_hit_requests", "cache_write_sample_requests", "cost_micros", "cost_unknown_requests", "cost_partial_requests", "cost_partial_micros", "duration_ms", "first_token_ms", "first_token_count", "semantic_first_token_ms", "semantic_first_token_count", "generation_ms", "generation_tokens", "last_request_unix"}
+var requestDayColumns = []string{"requests", "errors", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write1h_tokens", "cache_sample_requests", "cache_sample_input_tokens", "cache_sample_read_tokens", "cache_hit_requests", "cache_write_sample_requests", "cny_micros", "cny_known", "cny_partial", "cost_micros", "cost_unknown_requests", "cost_partial_requests", "cost_partial_micros"}
+var requestHourColumns = []string{"requests", "errors", "successes", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "cache_write1h_tokens", "cache_sample_requests", "cache_sample_input_tokens", "cache_sample_read_tokens", "cache_hit_requests", "cache_write_sample_requests", "cny_micros", "cny_known", "cny_partial", "cost_micros", "cost_unknown_requests", "cost_partial_requests", "cost_partial_micros", "duration_ms", "first_token_ms", "first_token_count", "semantic_first_token_ms", "semantic_first_token_count", "generation_ms", "generation_tokens", "last_request_unix"}
 
 const cacheReadSampleSQL = `metrics_version > 0 AND usage_recorded AND usage_warning = '' AND input_tokens >= 0 AND cache_read_recorded AND cache_read_tokens >= 0 AND cache_read_tokens <= input_tokens`
 const cacheWriteSampleSQL = `metrics_version > 0 AND usage_recorded AND usage_warning = '' AND input_tokens >= 0 AND cache_write_recorded AND cache_write_tokens >= 0 AND cache_write_tokens <= input_tokens`
@@ -18,7 +18,7 @@ func incrementSummary(tx *gorm.DB, row any, table string, keys []clause.Column, 
 	for _, column := range columns {
 		current, incoming := table+"."+column, "excluded."+column
 		switch column {
-		case "cost_micros", "cost_partial_micros":
+		case "cost_micros", "cost_partial_micros", "cny_micros":
 			updates[column] = gorm.Expr("CASE WHEN "+current+" > ? - "+incoming+" THEN ? ELSE "+current+" + "+incoming+" END", int64(math.MaxInt64), int64(math.MaxInt64))
 		case "last_request_unix":
 			updates[column] = gorm.Expr("MAX(COALESCE(" + current + ",0), " + incoming + ")")
@@ -52,10 +52,16 @@ func recordRequestUsage(tx *gorm.DB, log *RequestLog) error {
 	} else if log.CostStatus == "partial" {
 		day.CostPartialRequests, day.CostPartialMicros = 1, log.CostMicros
 	}
+	if log.CNYMicros != nil {
+		day.CNYMicros, day.CNYKnown = *log.CNYMicros, 1
+		if log.CNYPartial {
+			day.CNYPartial = 1
+		}
+	}
 	if err := incrementSummary(tx, &day, "request_days", []clause.Column{{Name: "date"}}, requestDayColumns); err != nil {
 		return err
 	}
-	hour := RequestHour{Hour: log.CreatedAt.Unix() / 3600 * 3600, ChannelID: log.ChannelID, ChannelName: log.ChannelName,
+	hour := RequestHour{CNYTotals: day.CNYTotals, Hour: log.CreatedAt.Unix() / 3600 * 3600, ChannelID: log.ChannelID, ChannelName: log.ChannelName,
 		Model: log.Model, Requests: 1, Errors: day.Errors, InputTokens: day.InputTokens, OutputTokens: day.OutputTokens,
 		CacheReadTokens: day.CacheReadTokens, CacheWriteTokens: day.CacheWriteTokens, CacheWrite1hTokens: day.CacheWrite1hTokens,
 		CacheSampleRequests: day.CacheSampleRequests, CacheSampleInputTokens: day.CacheSampleInputTokens, CacheSampleReadTokens: day.CacheSampleReadTokens,

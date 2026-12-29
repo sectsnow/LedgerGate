@@ -42,7 +42,7 @@ func availableChannels(db *gorm.DB) (map[uint]Channel, error) {
 func loadEnabledChannels(db *gorm.DB) ([]Channel, error) {
 	channels := []Channel{}
 	accountFields := db.Session(&gorm.Session{NewDB: true}).
-		Select("id", "name", "rates", "status", "warnings", "currency", "checked_at", "interval_seconds", "block_empty", "balance")
+		Select("id", "name", "rates", "status", "warnings", "currency", "cny_rate", "cny_stale", "checked_at", "interval_seconds", "block_empty", "balance")
 	err := enabledChannels(db).Select("channels.id", "channels.name", "channels.account_id", "channels.upstream_key_id",
 		"channels.custom_multiplier", "channels.api_key", "channels.base_url", "channels.protocol", "channels.protocols",
 		"channels.use_proxy", "channels.timeout_seconds", "channels.cooldown_seconds").
@@ -582,7 +582,7 @@ func (a *App) forward(c *gin.Context, protocol string) {
 		if item.Channel.AccountID != nil {
 			accountID = *item.Channel.AccountID
 		}
-		a.traceAttempt(trace, log, group.ID, accountID, rate.Currency, time.Now())
+		a.traceAttempt(trace, log, group.ID, accountID, rate, time.Now())
 		resp, err := a.doRequest(req, item.Channel.UseProxy)
 		if err != nil {
 			cause := context.Cause(ctx)

@@ -70,3 +70,18 @@ test("窗口操作串行执行，失败不会阻塞恢复操作", async () => {
   release(); await assert.rejects(first, /native failed/);
   assert.equal(await recovered, "panel"); assert.deepEqual(calls, ["shrink", "restore"]);
 });
+
+test("浮标可优先显示人民币，明确部分覆盖且不把历史缺失当作零", () => {
+  const now = Date.parse("2026-11-25T05:00:00Z");
+  const account = { currency: "USD", balance: 12, today_used: 1, today_date: "2026-11-25", checked_at: new Date(now).toISOString(), status: "ok", enabled: true };
+  const overview = { date: account.today_date, accounts: [account, { ...account, balance_cny: 84, today_cny: 0 }] };
+  assert.equal(parseDisplayPrefs(null).preferCNY, false);
+  assert.equal(parseDisplayPrefs('{"preferCNY":true}').preferCNY, true);
+  assert.equal(badgeReading(overview, "balance", "USD", now, "", now).value, "$24");
+  const reading = badgeReading(overview, "balance", "USD", now, "", now, true);
+  assert.equal(reading.value, "¥84");
+  assert.match(reading.title, /已折算 1\/2/);
+  assert.equal(reading.status, "warning");
+  assert.equal(badgeReading(overview, "today", "USD", now, "", now, true).value, "¥0");
+  assert.equal(badgeReading({ ...overview, accounts: [account] }, "balance", "USD", now, "", now, true).value, "$12");
+});

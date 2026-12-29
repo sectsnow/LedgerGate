@@ -34,6 +34,8 @@ type accountingSnapshot struct {
 }
 
 type accountingLogSnapshot struct {
+	CNYMicros          *int64    `json:"cny_micros,omitempty"`
+	CNYPartial         bool      `json:"cny_partial,omitempty"`
 	RequestID          string    `json:"request_id"`
 	KeyID              uint      `json:"key_id"`
 	ChannelID          uint      `json:"channel_id"`
@@ -60,6 +62,9 @@ type accountingLogSnapshot struct {
 }
 
 type accountingAttemptSnapshot struct {
+	CNYMicros    *int64    `json:"cny_micros,omitempty"`
+	CNYRate      *float64  `json:"cny_rate,omitempty"`
+	CNYStale     bool      `json:"cny_stale,omitempty"`
 	GroupID      uint      `json:"group_id"`
 	AccountID    uint      `json:"account_id"`
 	Currency     string    `json:"currency"`
@@ -81,7 +86,7 @@ func accountingSnapshotFor(log RequestLog, attempts []requestAttempt) accounting
 		ChannelName: log.ChannelName, Status: log.Status, Attempts: log.Attempts,
 		InputTokens: log.InputTokens, OutputTokens: log.OutputTokens, CacheReadTokens: log.CacheReadTokens,
 		CacheWriteTokens: log.CacheWriteTokens, CacheWrite1hTokens: log.CacheWrite1hTokens,
-		CostMicros: log.CostMicros, CostStatus: log.CostStatus, UsageRecorded: log.UsageRecorded && log.UsageWarning == "",
+		CNYMicros: log.CNYMicros, CNYPartial: log.CNYPartial, CostMicros: log.CostMicros, CostStatus: log.CostStatus, UsageRecorded: log.UsageRecorded && log.UsageWarning == "",
 		CacheReadRecorded: log.CacheReadRecorded, CacheWriteRecorded: log.CacheWriteRecorded,
 		MetricsVersion: log.MetricsVersion, DurationMS: log.DurationMS,
 		CreatedAt: log.CreatedAt, FirstTokenMS: log.FirstTokenMS, FirstContentMS: log.FirstContentMS, GenerationMS: log.GenerationMS,
@@ -92,7 +97,7 @@ func accountingSnapshotFor(log RequestLog, attempts []requestAttempt) accounting
 			ChannelID: attempt.ChannelID, ChannelName: attempt.ChannelName, Model: attempt.Model,
 			StartedAt: attempt.StartedAt, Status: attempt.Status, InputTokens: attempt.InputTokens,
 			OutputTokens: attempt.OutputTokens, CacheRead: attempt.CacheReadTokens, CostMicros: attempt.CostMicros,
-			FirstTokenMS: attempt.FirstTokenMS,
+			CNYMicros: attempt.CNYMicros, CNYRate: attempt.CNYRate, CNYStale: attempt.CNYStale, FirstTokenMS: attempt.FirstTokenMS,
 		})
 	}
 	return snapshot
@@ -104,7 +109,7 @@ func (snapshot accountingSnapshot) requestLog() RequestLog {
 		Model: value.Model, ChannelName: value.ChannelName, Status: value.Status, Attempts: value.Attempts,
 		InputTokens: value.InputTokens, OutputTokens: value.OutputTokens, CacheReadTokens: value.CacheReadTokens,
 		CacheWriteTokens: value.CacheWriteTokens, CacheWrite1hTokens: value.CacheWrite1hTokens,
-		CostMicros: value.CostMicros, CostStatus: value.CostStatus, UsageRecorded: value.UsageRecorded,
+		CNYMicros: value.CNYMicros, CNYPartial: value.CNYPartial, CostMicros: value.CostMicros, CostStatus: value.CostStatus, UsageRecorded: value.UsageRecorded,
 		CacheReadRecorded: value.CacheReadRecorded, CacheWriteRecorded: value.CacheWriteRecorded,
 		MetricsVersion: value.MetricsVersion, DurationMS: value.DurationMS,
 		CreatedAt: value.CreatedAt, FirstTokenMS: value.FirstTokenMS, FirstContentMS: value.FirstContentMS, GenerationMS: value.GenerationMS}
@@ -117,7 +122,7 @@ func (snapshot accountingSnapshot) requestAttempts() []requestAttempt {
 			currency: value.Currency, ChannelID: value.ChannelID, ChannelName: value.ChannelName,
 			Model: value.Model, StartedAt: value.StartedAt, Status: value.Status, InputTokens: value.InputTokens,
 			OutputTokens: value.OutputTokens, CacheReadTokens: value.CacheRead, CostMicros: value.CostMicros,
-			FirstTokenMS: value.FirstTokenMS})
+			CNYMicros: value.CNYMicros, CNYRate: value.CNYRate, CNYStale: value.CNYStale, FirstTokenMS: value.FirstTokenMS})
 	}
 	return attempts
 }

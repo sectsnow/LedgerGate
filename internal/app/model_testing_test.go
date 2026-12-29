@@ -183,7 +183,7 @@ func TestModelTestingCostAndRequestAccounting(t *testing.T) {
 	if err := a.DB.First(&stored, channel.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	account := Account{Name: "priced account", Status: "ok", Currency: "USD"}
+	account := Account{Name: "priced account", Status: "ok", Currency: "USD", CNYMode: "manual", CNYQuote: CNYQuote{CNYRate: floatPointer(7.2)}}
 	if err := a.DB.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestModelTestingCostAndRequestAccounting(t *testing.T) {
 	}
 	input := object{"model": "priced-model", "protocol": "openai", "prompt": "secret test prompt", "max_tokens": 512}
 	result := runModelTest(t, h, cookie, stored, input)
-	if !result.Success || result.CostStatus != "estimated" || result.CostMicros != 1110 || result.CostWarning != "" || result.TrackingWarning != "" {
+	if !result.Success || result.CostStatus != "estimated" || result.CostMicros != 1110 || result.CNYMicros == nil || *result.CNYMicros != 7992 || result.CostWarning != "" || result.TrackingWarning != "" {
 		t.Fatalf("priced test result incorrect: %+v", result)
 	}
 	log := latestRequestForTest(t, a)

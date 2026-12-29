@@ -8,6 +8,7 @@ import (
 )
 
 type requestRecordPoint struct {
+	CNYTotals
 	At                  int64 `json:"at"`
 	Requests            int64 `json:"requests"`
 	Errors              int64 `json:"errors"`
@@ -20,6 +21,7 @@ type requestRecordPoint struct {
 }
 
 type requestRecordDistribution struct {
+	CNYTotals
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
 	Requests            int64  `json:"requests"`
@@ -48,18 +50,23 @@ func requestProtocolDistribution(db *gorm.DB, start, end time.Time, limit int) (
 			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN input_tokens ELSE COALESCE(json_extract(data, '$.request.input_tokens'), 0) END AS input_tokens,
 			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN output_tokens ELSE COALESCE(json_extract(data, '$.request.output_tokens'), 0) END AS output_tokens,
 			CASE WHEN NOT valid THEN 0 WHEN metadata_version >= 2 THEN cost_micros ELSE COALESCE(json_extract(data, '$.request.cost_micros'), 0) END AS cost_micros,
+			CASE WHEN valid THEN CASE WHEN json_type(data, '$.request.cny_micros') = 'integer' THEN json_extract(data, '$.request.cny_micros') END END AS cny_micros,
+			CASE WHEN valid THEN json_extract(data, '$.request.cny_partial') = 1 END AS cny_partial,
 			CASE WHEN NOT valid THEN '' WHEN metadata_version >= 2 THEN cost_status ELSE json_extract(data, '$.request.cost_status') END AS cost_status
 		FROM checked JOIN request_summaries USING (id)
 	), grouped AS (
 		SELECT valid, COALESCE(NULLIF(protocol, ''), 'unknown') AS id, COUNT(*) AS requests,
 			SUM(input_tokens >> 32) + SUM(output_tokens >> 32) AS token_high,
 			SUM(input_tokens & 0xffffffff) + SUM(output_tokens & 0xffffffff) AS token_low,
+			SUM(cny_micros >> 32) AS cny_high, SUM(cny_micros & 0xffffffff) AS cny_low,
+			COUNT(cny_micros) AS cny_known, COALESCE(SUM(cny_partial),0) AS cny_partial,
 			SUM(cost_micros >> 32) AS cost_high, SUM(cost_micros & 0xffffffff) AS cost_low,
 			SUM(CASE WHEN cost_status = 'unknown' THEN 1 ELSE 0 END) AS cost_unknown_requests,
 			SUM(CASE WHEN cost_status = 'partial' THEN 1 ELSE 0 END) AS cost_partial_requests
 		FROM metrics GROUP BY valid, COALESCE(NULLIF(protocol, ''), 'unknown')
 	)
 	SELECT valid, id, id AS name, requests, ((token_high + (token_low >> 32)) << 32) | (token_low & 0xffffffff) AS tokens,
+		COALESCE(((cny_high + (cny_low >> 32)) << 32) | (cny_low & 0xffffffff),0) AS cny_micros, cny_known, cny_partial,
 		((cost_high + (cost_low >> 32)) << 32) | (cost_low & 0xffffffff) AS cost_micros, cost_unknown_requests, cost_partial_requests
 	FROM grouped ORDER BY tokens DESC, requests DESC, id ASC`, window).Scan(&groups).Error
 	distribution := make([]requestRecordDistribution, 0, len(groups))
@@ -145,13 +152,13 @@ func (a *App) requestRecordStats(c *gin.Context) {
 		}
 		if err := query().Select(`? + (hour - ?) / ? * ? AS at, SUM(requests) AS requests, SUM(errors) AS errors,
 			SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(duration_ms) AS duration_ms,
-			SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests,
+			`+cnySums+`, SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests,
 			SUM(cost_partial_requests) AS cost_partial_requests`, bucketStart, bucketStart, interval, interval).
 			Group("at").Order("at").Scan(&series).Error; err != nil {
 			return err
 		}
 		const distribution = `SUM(requests) AS requests, SUM(input_tokens + output_tokens) AS tokens,
-			SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests,
+			` + cnySums + `, SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests,
 			SUM(cost_partial_requests) AS cost_partial_requests`
 		const order = "tokens DESC, requests DESC, id"
 		if err := query().Select("model AS id, COALESCE(NULLIF(model, ''), '未指定模型') AS name, " + distribution).

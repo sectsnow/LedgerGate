@@ -62,7 +62,7 @@ export default function RequestTrend({ points, initialMetric = "requests" }: { p
   return <div className="request-trend" ref={container}>
     <div className="request-trend-toolbar">
       <div className="balance-period" role="group" aria-label="请求趋势指标">
-        {(["requests", "tokens", "cost"] as const).map(value => <button key={value} aria-pressed={metric === value} onClick={() => { setMetric(value); setActiveIndex(null); }}>{requestTrendMetrics[value].label}</button>)}
+        {(["requests", "tokens", "cost", "cny"] as const).map(value => <button key={value} aria-pressed={metric === value} onClick={() => { setMetric(value); setActiveIndex(null); }}>{requestTrendMetrics[value].label}</button>)}
       </div>
       <div className="request-trend-legends">{series.map(item => <span key={item.key}><svg viewBox="0 0 12 12" aria-hidden="true"><TrendMarker x={6} y={6} color={item.color} marker={item.marker}/></svg>{item.label}</span>)}</div>
     </div>
@@ -93,7 +93,7 @@ export default function RequestTrend({ points, initialMetric = "requests" }: { p
             })}
           </g>)}
           {!points.length && <text x={chartWidth / 2} y={90} textAnchor="middle">暂无请求数据</text>}
-          {points.length > 0 && curves.every(item => !item.segments.length) && <text x={(left + chartWidth - right) / 2} y={90} textAnchor="middle">{metric === "cost" ? "暂无可估算费用" : "暂无该指标数据"}</text>}
+          {points.length > 0 && curves.every(item => !item.segments.length) && <text x={(left + chartWidth - right) / 2} y={90} textAnchor="middle">{metric === "cost" || metric === "cny" ? "暂无可估算费用" : "暂无该指标数据"}</text>}
           {labelIndices.map(i => <text key={i} x={x(i)} y={196} textAnchor={points.length === 1 ? "middle" : i === 0 ? "start" : i === points.length - 1 ? "end" : "middle"}>{points[i].label}</text>)}
           {visible && activeIndex !== null && <>
             <line className="request-trend-cursor" x1={x(activeIndex)} x2={x(activeIndex)} y1={top} y2={bottom} />
@@ -107,12 +107,13 @@ export default function RequestTrend({ points, initialMetric = "requests" }: { p
       {visible && <div id={tooltipID} className="balance-tooltip request-trend-tooltip" role="status" style={{ left: tooltipLeft, top: 8, width: tooltipWidth }}>
         <strong>{active.title}</strong>{series.map(item => {
           const value = requestTrendValue(active, item.key);
-          return <div key={item.key} className="balance-tooltip-row"><span>{item.label}</span><b className={metric === "cost" ? "financial-number" : undefined}>{value === null ? metric === "cost" ? "费用未知" : "未提供" : `${requestTrendFormat(metric, value)}${metric === "requests" ? " 次" : ""}`}</b></div>;
+          return <div key={item.key} className="balance-tooltip-row"><span>{item.label}</span><b className={metric === "cost" || metric === "cny" ? "financial-number" : undefined}>{value === null ? metric === "cost" || metric === "cny" ? "费用未知" : "未提供" : `${requestTrendFormat(metric, value)}${metric === "requests" ? " 次" : ""}`}</b></div>;
         })}
+        {metric === "cny" && <small>已折算 {active.cny_known ?? 0}/{active.requests} 次{active.cny_partial ? `，含 ${active.cny_partial} 次部分折算` : ""}</small>}
         {metric === "cost" && !!active.cost_unknown_requests && <small>{active.cost_unknown_requests.toLocaleString("zh-CN")} 次费用未知，未计入估算</small>}
         {metric === "cost" && !!active.cost_partial_requests && <small>{active.cost_partial_requests.toLocaleString("zh-CN")} 次仅计入已知费用</small>}
       </div>}
     </div>
-    <p className="request-trend-note">{metric === "requests" ? "失败／取消计入总请求，两条曲线不叠加。" : metric === "tokens" ? "按网关记录的输入、输出 Token 汇总。" : `按美元估算，以上游实际结算为准。${unknownCosts ? `${unknownCosts.toLocaleString("zh-CN")} 次费用未知，全部未知的时段留空。` : ""}${partialCosts ? `${partialCosts.toLocaleString("zh-CN")} 次仅计入已知费用。` : ""}`}</p>
+    <p className="request-trend-note">{metric === "requests" ? "失败／取消计入总请求，两条曲线不叠加。" : metric === "tokens" ? "按网关记录的输入、输出 Token 汇总。" : metric === "cny" ? "按每次尝试当时的比例折算，部分覆盖时仅合计已知金额。有请求但均未折算的时段留空。" : `按美元估算，以上游实际结算为准。${unknownCosts ? `${unknownCosts.toLocaleString("zh-CN")} 次费用未知，全部未知的时段留空。` : ""}${partialCosts ? `${partialCosts.toLocaleString("zh-CN")} 次仅计入已知费用。` : ""}`}</p>
   </div>;
 }

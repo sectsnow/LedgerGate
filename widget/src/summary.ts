@@ -1,3 +1,4 @@
+import type { CNYTotals } from "../../web/src/cny";
 import type { AdvancedReport } from "../../web/src/insightMetrics";
 
 export type Account = {
@@ -6,6 +7,9 @@ export type Account = {
   currency: string;
   balance: number | null;
   today_used: number | null;
+  today_cny?: number | null;
+  balance_cny?: number | null;
+  cny_stale?: boolean;
   today_date: string;
   status: string;
   enabled: boolean;
@@ -25,8 +29,8 @@ export type Overview = {
   period?: Period | null;
 };
 
-export type Rank = { name: string; requests: number; tokens: number };
-export type Trend = {
+export type Rank = CNYTotals & { name: string; requests: number; tokens: number };
+export type Trend = CNYTotals & {
   date: string;
   available: boolean;
   requests: number;
@@ -38,7 +42,7 @@ export type Trend = {
   cost_partial_requests?: number;
 };
 
-export type Period = {
+export type Period = CNYTotals & {
   days: number;
   retention_days: number;
   requests: number;
@@ -62,6 +66,8 @@ export type Period = {
   trend?: Trend[];
   models: Rank[];
   channels: Rank[];
+  cny_models?: Rank[];
+  cny_channels?: Rank[];
 };
 
 export function periodMetrics(period: Period) {
@@ -89,6 +95,11 @@ export type Finance = {
   accounts: number;
   balanceCount: number;
   todayCount: number;
+  balanceCNY?: number;
+  todayCNY?: number;
+  balanceConverted?: number;
+  todayConverted?: number;
+  staleRates?: number;
   attention: boolean;
   oldestCheck: number | null;
   oldestTodayCheck: number | null;
@@ -106,6 +117,11 @@ export function finances(overview: Overview): Finance[] {
       groups.set(currency, group);
     }
     group.accounts++;
+    if (account.cny_stale) group.staleRates = (group.staleRates ?? 0) + 1;
+    if (account.balance_cny != null) {
+      group.balanceCNY = (group.balanceCNY ?? 0) + account.balance_cny;
+      group.balanceConverted = (group.balanceConverted ?? 0) + 1;
+    }
     if (account.balance != null) {
       group.balance = (group.balance ?? 0) + account.balance;
       group.balanceCount++;
@@ -113,6 +129,10 @@ export function finances(overview: Overview): Finance[] {
     if (account.today_used != null && account.today_date === overview.date) {
       group.today = (group.today ?? 0) + account.today_used;
       group.todayCount++;
+      if (account.today_cny != null) {
+        group.todayCNY = (group.todayCNY ?? 0) + account.today_cny;
+        group.todayConverted = (group.todayConverted ?? 0) + 1;
+      }
       const checked = account.today_collected_at ? Date.parse(account.today_collected_at) : NaN;
       if (Number.isFinite(checked)) {
         group.oldestTodayCheck = Math.min(group.oldestTodayCheck ?? checked, checked);

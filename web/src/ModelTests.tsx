@@ -1,3 +1,4 @@
+import { requestYuan } from "./cny";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, Square, Trash2 } from "lucide-react";
 import { api, protocolNames, type AccountRow, type ChannelRow, type Group } from "./api";
@@ -16,7 +17,7 @@ type Result = {
   first_content_ms: number | null;
   generation_ms: number | null; input_tokens: number | null; output_tokens: number | null;
   cache_read_tokens: number | null; cache_write_tokens: number | null;
-  cost_micros: number; cost_status: string; cost_warning: string; tracking_warning: string;
+  cny_micros?: number; cost_micros: number; cost_status: string; cost_warning: string; tracking_warning: string;
   usage_warning: string; text: string; error: string;
 };
 type Row = { state: "waiting" | "running" | "passed" | "failed" | "cancelled"; result?: Result; error?: string };
@@ -254,7 +255,7 @@ export default function ModelTests({ channels, accounts, groups, revision, chang
           return <tr key={name} className={selected.has(name) ? "selected" : undefined}><td><input type="checkbox" aria-label={`选择测试模型 ${name}`} checked={selected.has(name)} disabled={!!busy} onChange={event => toggle([name], event.target.checked)} /></td><td><code className="model-identifier">{name}</code></td>
             <td>{row ? <Badge status={result?.status === 429 ? "limited" : row.state === "passed" ? "ok" : row.state === "failed" ? "failed" : row.state === "cancelled" ? "cancelled" : "pending"}>{row.state === "running" && <LoaderCircle size={13} className="spin" aria-hidden="true" />}{stateNames[row.state]}{result?.status ? <code className="http-status-code">{result.status}</code> : null}</Badge> : <span className="badge">未测试</span>}</td>
             <td>{duration(result?.first_token_ms)}</td><td>{duration(result?.first_content_ms)}</td><td>{duration(result?.duration_ms)}</td><td>{count(result?.input_tokens)}</td><td>{count(result?.output_tokens)}</td><td>{speed}</td><td>{count(result?.cache_read_tokens)} / {count(result?.cache_write_tokens)}</td>
-            <td className="financial-number amount-column" title={result?.cost_warning || undefined}>{!result ? "—" : result.cost_status === "estimated" ? `$${(result.cost_micros / 1e6).toFixed(6)}` : "无法估算"}</td>
+            <td className="financial-number amount-column" title={result?.cost_warning || undefined}>{!result ? "—" : result.cost_status === "estimated" ? `$${(result.cost_micros / 1e6).toFixed(6)}${requestYuan(result)}` : "无法估算"}</td>
             <td className="model-test-response">{text ? <details><summary className={row?.state === "failed" ? "form-error" : ""}>{text.slice(0, 80)}{text.length > 80 ? "…" : ""}</summary><div className="code-actions"><CopyButton text={text} label={`复制 ${name} 的响应`} /></div><pre>{text}</pre></details> : "—"}{[result?.usage_warning, result?.cost_warning, result?.tracking_warning].filter((warning, index, all) => warning && all.indexOf(warning) === index).map(warning => <small key={warning}>{warning}</small>)}</td>
             <td><div className="inline-actions"><button className="text-button" disabled={!ready || !validTest} onClick={() => void test([name])}>测试</button><button className="text-button danger" aria-haspopup="dialog" disabled={!!busy || !inventory.revision} onClick={() => requestRemoval([name])}>移除</button></div></td>
           </tr>;

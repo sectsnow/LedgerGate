@@ -24,6 +24,9 @@ func boundedDiagnostic(value string) string {
 }
 
 type requestAttempt struct {
+	CNYMicros         *int64   `json:"cny_micros,omitempty"`
+	CNYRate           *float64 `json:"cny_rate,omitempty"`
+	CNYStale          bool     `json:"cny_stale,omitempty"`
 	groupID           uint
 	accountID         uint
 	AccountName       string `json:"account_name,omitempty"`
@@ -110,12 +113,12 @@ func (t *requestTrace) setRequest(log RequestLog, body object) {
 	t.mu.Unlock()
 }
 
-func (a *App) traceAttempt(t *requestTrace, log RequestLog, groupID uint, accountID uint, currency string, started time.Time) {
+func (a *App) traceAttempt(t *requestTrace, log RequestLog, groupID uint, accountID uint, rate requestRate, started time.Time) {
 	t.mu.Lock()
 	firstByte := t.log.FirstByteMS
 	t.log = log
 	t.log.State, t.log.Status, t.log.Error, t.log.FirstByteMS = "running", 0, "", firstByte
-	t.attempts = append(t.attempts, requestAttempt{groupID: groupID, accountID: accountID, AccountName: log.AccountName, currency: strings.ToUpper(strings.TrimSpace(currency)), ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: started, Reason: log.RoutingReason})
+	t.attempts = append(t.attempts, requestAttempt{groupID: groupID, accountID: accountID, AccountName: log.AccountName, currency: strings.ToUpper(strings.TrimSpace(rate.Currency)), CNYRate: rate.CNYRate, CNYStale: rate.CNYStale, ChannelID: log.ChannelID, ChannelName: log.ChannelName, Model: log.UpstreamModel, Protocol: log.UpstreamProtocol, StartedAt: started, Reason: log.RoutingReason})
 	t.mu.Unlock()
 }
 
@@ -177,6 +180,7 @@ func (t *requestTrace) attemptMetrics(log RequestLog, first time.Time, diagnosti
 	}
 	if log.CostStatus == "estimated" {
 		last.CostMicros = intPointer(log.CostMicros)
+		last.CNYMicros = cnyCost(log.CostMicros, last.CNYRate)
 	}
 }
 

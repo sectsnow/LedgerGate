@@ -1,8 +1,9 @@
+import { cnySubtotal, yuan } from "./cny";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Activity, Coins, Receipt, Wallet } from "lucide-react";
 import type { AccountRow, AccountSummary, Data, RequestDay } from "./api";
 
-import { Stat, StatsLoading, financialAmount } from "./WorkspaceStats";
+import { accountEstimate, Stat, StatsLoading, financialAmount } from "./WorkspaceStats";
 import { api } from "./api";
 import { costCoverageText } from "./qualityMetrics";
 
@@ -45,7 +46,13 @@ function BalanceOverview({
     observer.observe(container.current);
     return () => observer.disconnect();
   }, []);
-  const points = summary.history.slice(-days);
+  const [useCNY, setUseCNY] = useState(false);
+  const canConvert = summary.history.some(day => day.balance_cny != null || day.consumption_cny != null);
+  const converted = useCNY && canConvert;
+  const points = summary.history.slice(-days).map(day => converted ? {
+    ...day, balance: day.balance_cny, consumption: day.consumption_cny,
+    balance_accounts: day.cny_balance_accounts, consumption_accounts: day.cny_consumption_accounts,
+  } : day);
   const balances = points.map((point) => point.balance);
   const consumption = points.map((point) => point.consumption);
   const partialDays = points.filter((point) =>
@@ -93,7 +100,7 @@ function BalanceOverview({
   const recordedDays = points.filter(
     (_, index) => balances[index] !== null || consumption[index] !== null,
   ).length;
-  const currency = summary.currency;
+  const currency = converted ? "CNY" : summary.currency;
   useLayoutEffect(() => {
     if (!tooltip.current) return;
     const { offsetWidth, offsetHeight } = tooltip.current;
@@ -147,7 +154,9 @@ function BalanceOverview({
               </button>
             ))}
           </div>
-          <span>{currency || "未设置单位"}</span>
+          {canConvert ? <select aria-label="余额趋势单位" value={currency} onChange={event => setUseCNY(event.target.value === "CNY")}>
+            <option value={summary.currency}>站内美元</option><option value="CNY">人民币估算</option>
+          </select> : <span>{currency || "未设置单位"}</span>}
         </div>
       </div>
       <div className="balance-legend">
@@ -296,7 +305,7 @@ function BalanceOverview({
             />
             <strong>{account.name}</strong>
             <span>
-              <span className="financial-number">{financialAmount(account.balance, account.currency)}</span> · 今日 <span className="financial-number">{financialAmount(account.today_used, account.currency)}</span>
+              <span className="financial-number">{financialAmount(account.balance, account.currency)}{account.balance != null && account.cny_rate != null && ` ≈ ${yuan(account.balance * account.cny_rate)}`}</span> · 今日 <span className="financial-number">{financialAmount(account.today_used, account.currency)}{account.today_cny != null && ` ≈ ${yuan(account.today_cny)}`}</span>
             </span>
           </div>
         ))}
@@ -309,6 +318,7 @@ type FinanceAccount = {
   account_id: number; name: string; currency: string; balance: number | null;
   forecast_samples: number; average_daily: number | null; projected_month: number | null;
   remaining_days: number | null; depletion_date?: string; actual: number | null; actual_days: number;
+  actual_cny: number | null; cny_days: number; cny_micros: number; cny_known: number;
   attempts: number; known_costs: number; estimated_micros: number; first_attempt_date?: string; difference: number | null;
 };
 type FinanceReport = { start: string; end: string; days: number; summaries: AccountSummary[]; items: FinanceAccount[] };
@@ -366,6 +376,7 @@ export function AccountFinance({ data }: { data: Data }) {
       <div className="stats-grid finance-stats">
         <Stat
           label="总余额"
+          estimate={accountEstimate(summary, "balance")}
           tone={summary?.balance != null && summary.balance < 0 ? "danger" : "balance"}
           value={financialAmount(summary?.balance ?? null, unit)}
           icon={<Wallet size={18} />}
@@ -377,6 +388,7 @@ export function AccountFinance({ data }: { data: Data }) {
         />
         <Stat
           label="今日总消费"
+          estimate={accountEstimate(summary, "today")}
           tone="cost"
           value={financialAmount(summary?.today_used ?? null, unit)}
           icon={<Receipt size={18} aria-hidden="true" />}
@@ -389,6 +401,7 @@ export function AccountFinance({ data }: { data: Data }) {
         />
         <Stat
           label="累计消费"
+          estimate={accountEstimate(summary, "used")}
           tone="cost"
           value={financialAmount(summary?.used ?? null, unit)}
           icon={<Coins size={18} aria-hidden="true" />}
@@ -414,17 +427,17 @@ export function AccountFinance({ data }: { data: Data }) {
         </section>
         <section className="panel account-finance-panel" aria-busy={loading}>
           <div className="panel-heading"><div><h2>账户费用对账</h2><p>{report.start} 至 {report.end} · 北京时间完整自然日{loading && " · 正在读取…"}</p></div><div className="balance-period" role="group" aria-label="费用对账时段">{[7, 14, 30].map(option => <button type="button" key={option} aria-pressed={days === option} onClick={() => setDays(option)}>{option} 天</button>)}</div></div>
-          <div className="table-scroll"><table><thead><tr><th>账户</th><th className="amount-column">上游已采集消费</th><th className="amount-column">网关已知估算（美元）</th><th className="amount-column">差额（美元）</th></tr></thead><tbody>
+          <div className="table-scroll"><table><thead><tr><th>账户</th><th className="amount-column">上游已采集消费</th><th className="amount-column">网关已知估算</th><th className="amount-column">差额（美元）</th></tr></thead><tbody>
             {rows.map(row => (
               <tr key={row.account_id}>
                 <td>{row.name}</td>
-                <td className="amount-column"><span className="financial-number">{financialAmount(row.actual, row.currency)}</span><small className="table-sub">覆盖 {row.actual_days}/{report.days} 天</small></td>
-                <td className="amount-column"><span className="financial-number">{financialAmount(row.known_costs ? row.estimated_micros / 1e6 : null, "USD")}</span><small className="table-sub">已核算 {row.known_costs}/{row.attempts} 次尝试{row.first_attempt_date && ` · 自 ${row.first_attempt_date}`}</small></td>
+                <td className="amount-column"><span className="financial-number">{financialAmount(row.actual, row.currency)}</span>{row.actual_cny != null && <small className="table-sub">约 {yuan(row.actual_cny)} · 已折算 {row.cny_days}/{report.days} 天</small>}<small className="table-sub">覆盖 {row.actual_days}/{report.days} 天</small></td>
+                <td className="amount-column"><span className="financial-number">{financialAmount(row.known_costs ? row.estimated_micros / 1e6 : null, "USD")}</span><small className="table-sub">{cnySubtotal(row, row.attempts)}</small><small className="table-sub">已核算 {row.known_costs}/{row.attempts} 次尝试{row.first_attempt_date && ` · 自 ${row.first_attempt_date}`}</small></td>
                 <td className="financial-number amount-column" data-negative={row.difference != null && row.difference < 0} data-positive={row.difference != null && row.difference > 0}>{financialAmount(row.difference, "USD")}</td>
               </tr>
             ))}
           </tbody></table></div>
-          <p className="quality-note">差额为美元账户完整采集的上游消费减去已知网关估算。上游消费也可能包含账户直连请求、模型测试或其他扣费。</p>
+          <p className="quality-note">差额为美元账户完整采集的上游消费减去已知网关估算。人民币仅合计已折算的天数或尝试，调价仅影响后续的消费增量。上游消费也可能包含账户直连请求、模型测试或其他扣费。</p>
         </section>
       </>}
       </>}
@@ -456,7 +469,7 @@ export function RequestActivity({
   while (cells.length % 7) cells.push(null);
   const describe = (day: RequestDay) => {
     if (!day.requests) return `${day.date}：无汇总记录`;
-    const cost = (day.cost_unknown_requests || 0) >= day.requests ? "费用无法估算" : `费用估算 $${((day.cost_micros || 0) / 1e6).toFixed(6)}`;
+    const cost = (day.cost_unknown_requests || 0) >= day.requests ? "费用无法估算" : `费用估算 $${((day.cost_micros || 0) / 1e6).toFixed(6)} ${cnySubtotal(day, day.requests)}`;
     return `${day.date}：${day.requests.toLocaleString("zh-CN")} 次请求 · 输入 ${(day.input_tokens || 0).toLocaleString("zh-CN")} / 输出 ${(day.output_tokens || 0).toLocaleString("zh-CN")} Token · ${cost}${day.cost_unknown_requests || day.cost_partial_requests ? ` · ${costCoverageText(day.cost_unknown_requests, day.cost_partial_requests)}` : ""}`;
   };
   return (

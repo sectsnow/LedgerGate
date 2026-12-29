@@ -1,3 +1,4 @@
+import { requestYuan } from "./cny.ts";
 import type { RequestLog } from "./api";
 
 const count = (value: number) => value.toLocaleString("zh-CN");
@@ -35,7 +36,7 @@ export function requestCostTooltip(row: RequestLog) {
   const detail = row.cost_detail;
   return {
     label: row.cost_status === "partial" ? "已知费用小计" : "费用估算",
-    total: cost,
+    total: pending || row.cost_status === "unknown" ? cost : cost + requestYuan(row),
     detail: detail && {
       base: pending || row.cost_status === "unknown" ? cost : `$${(detail.base_cost_micros / 1e6).toFixed(6)}`,
       multiplier: detail.multiplier == null ? "未提供" : `${detail.multiplier}×`,

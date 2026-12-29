@@ -16,11 +16,15 @@ type MinimumBalance struct {
 }
 
 type BalanceDay struct {
-	Date                string   `json:"date"`
-	Balance             *float64 `json:"balance"`
-	Consumption         *float64 `json:"consumption"`
-	BalanceAccounts     int      `json:"balance_accounts"`
-	ConsumptionAccounts int      `json:"consumption_accounts"`
+	BalanceCNY             *float64 `json:"balance_cny"`
+	ConsumptionCNY         *float64 `json:"consumption_cny"`
+	CNYBalanceAccounts     int      `json:"cny_balance_accounts"`
+	CNYConsumptionAccounts int      `json:"cny_consumption_accounts"`
+	Date                   string   `json:"date"`
+	Balance                *float64 `json:"balance"`
+	Consumption            *float64 `json:"consumption"`
+	BalanceAccounts        int      `json:"balance_accounts"`
+	ConsumptionAccounts    int      `json:"consumption_accounts"`
 }
 
 func (a *App) requestActivity(now time.Time) ([]RequestDay, error) {
@@ -49,17 +53,24 @@ func (a *App) requestActivity(now time.Time) ([]RequestDay, error) {
 }
 
 type AccountSummary struct {
-	Currency         string          `json:"currency"`
-	Accounts         int             `json:"accounts"`
-	Balance          *float64        `json:"balance"`
-	TodayUsed        *float64        `json:"today_used"`
-	TodayCollectedAt *time.Time      `json:"today_collected_at"`
-	Used             *float64        `json:"used"`
-	BalanceAccounts  int             `json:"balance_accounts"`
-	TodayAccounts    int             `json:"today_accounts"`
-	UsedAccounts     int             `json:"used_accounts"`
-	Minimum          *MinimumBalance `json:"minimum"`
-	History          []BalanceDay    `json:"history"`
+	BalanceCNY         *float64        `json:"balance_cny"`
+	TodayCNY           *float64        `json:"today_cny"`
+	UsedCNY            *float64        `json:"used_cny"`
+	CNYBalanceAccounts int             `json:"cny_balance_accounts"`
+	CNYTodayAccounts   int             `json:"cny_today_accounts"`
+	CNYUsedAccounts    int             `json:"cny_used_accounts"`
+	CNYStaleAccounts   int             `json:"cny_stale_accounts"`
+	Currency           string          `json:"currency"`
+	Accounts           int             `json:"accounts"`
+	Balance            *float64        `json:"balance"`
+	TodayUsed          *float64        `json:"today_used"`
+	TodayCollectedAt   *time.Time      `json:"today_collected_at"`
+	Used               *float64        `json:"used"`
+	BalanceAccounts    int             `json:"balance_accounts"`
+	TodayAccounts      int             `json:"today_accounts"`
+	UsedAccounts       int             `json:"used_accounts"`
+	Minimum            *MinimumBalance `json:"minimum"`
+	History            []BalanceDay    `json:"history"`
 }
 
 func sumKnown(total *float64, value float64) *float64 {
@@ -70,6 +81,7 @@ func sumKnown(total *float64, value float64) *float64 {
 }
 
 type accountDaySnapshot struct {
+	CNYQuote
 	AccountID uint
 	Date      string
 	Balance   *float64
@@ -79,11 +91,11 @@ type accountDaySnapshot struct {
 
 func loadAccountOverview(db *gorm.DB, start, now time.Time) (accounts []Account, rows []accountDaySnapshot, err error) {
 	if start.IsZero() {
-		err = db.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at").Order("id").Find(&accounts).Error
+		err = db.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at", "today_cny", "used_cny", "cny_rate", "cny_stale").Order("id").Find(&accounts).Error
 		return
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at").Order("id").Find(&accounts).Error; err != nil {
+		if err := tx.Select("id", "name", "currency", "balance", "used", "today_used", "today_date", "today_collected_at", "today_cny", "used_cny", "cny_rate", "cny_stale").Order("id").Find(&accounts).Error; err != nil {
 			return err
 		}
 		if len(accounts) == 0 {
@@ -92,7 +104,7 @@ func loadAccountOverview(db *gorm.DB, start, now time.Time) (accounts []Account,
 		// shortcut: 趋势使用本地已采集快照，需要更早记录时接入历史导入。
 		return tx.Raw(`
 			WITH ranked AS (
-				SELECT s.account_id, s.balance, s.today_used, s.today_date,
+				SELECT s.account_id, s.balance, s.cny_rate, s.cny_stale, s.today_cny, s.today_used, s.today_date,
 					date(s.created_at, '+8 hours') AS date,
 					ROW_NUMBER() OVER (
 						PARTITION BY s.account_id, date(s.created_at, '+8 hours')
@@ -105,7 +117,7 @@ func loadAccountOverview(db *gorm.DB, start, now time.Time) (accounts []Account,
 					AND julianday(s.created_at) <= julianday(?)
 					AND s.status IN ('ok', 'low')
 			)
-			SELECT account_id, date, balance, today_used, today_date
+			SELECT account_id, date, balance, cny_rate, cny_stale, today_cny, today_used, today_date
 			FROM ranked WHERE position = 1 ORDER BY date, account_id
 		`, start, now).Scan(&rows).Error
 	})
@@ -148,6 +160,17 @@ func summarizeAccounts(accounts []Account, rows []accountDaySnapshot, today time
 			groups[currency] = group
 		}
 		group.Accounts++
+		if account.CNYStale && account.CNYRate != nil {
+			group.CNYStaleAccounts++
+		}
+		if value := convertedCNY(account.Balance, account.CNYRate); value != nil {
+			group.BalanceCNY = sumKnown(group.BalanceCNY, *value)
+			group.CNYBalanceAccounts++
+		}
+		if account.UsedCNY != nil {
+			group.UsedCNY = sumKnown(group.UsedCNY, *account.UsedCNY)
+			group.CNYUsedAccounts++
+		}
 		accountGroups[account.ID] = group
 		if account.Balance != nil {
 			group.Balance = sumKnown(group.Balance, *account.Balance)
@@ -159,6 +182,10 @@ func summarizeAccounts(accounts []Account, rows []accountDaySnapshot, today time
 		if account.TodayUsed != nil && account.TodayDate == today.Format("2006-01-02") {
 			group.TodayUsed = sumKnown(group.TodayUsed, *account.TodayUsed)
 			group.TodayAccounts++
+			if account.TodayCNY != nil {
+				group.TodayCNY = sumKnown(group.TodayCNY, *account.TodayCNY)
+				group.CNYTodayAccounts++
+			}
 			// 汇总展示最早成功采集时间；任一参与账户时间未知时不推测。
 			if group.TodayAccounts == 1 || account.TodayCollectedAt == nil || group.TodayCollectedAt != nil && account.TodayCollectedAt.Before(*group.TodayCollectedAt) {
 				group.TodayCollectedAt = account.TodayCollectedAt
@@ -182,10 +209,18 @@ func summarizeAccounts(accounts []Account, rows []accountDaySnapshot, today time
 		if row.Balance != nil {
 			point.Balance = sumKnown(point.Balance, *row.Balance)
 			point.BalanceAccounts++
+			if value := convertedCNY(row.Balance, row.CNYRate); value != nil {
+				point.BalanceCNY = sumKnown(point.BalanceCNY, *value)
+				point.CNYBalanceAccounts++
+			}
 		}
 		if row.TodayUsed != nil && row.TodayDate == row.Date {
 			point.Consumption = sumKnown(point.Consumption, *row.TodayUsed)
 			point.ConsumptionAccounts++
+			if row.TodayCNY != nil {
+				point.ConsumptionCNY = sumKnown(point.ConsumptionCNY, *row.TodayCNY)
+				point.CNYConsumptionAccounts++
+			}
 		}
 	}
 	result := make([]AccountSummary, 0, len(groups))

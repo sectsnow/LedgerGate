@@ -39,6 +39,7 @@ type modelTestResult struct {
 	OutputTokens    *int64 `json:"output_tokens"`
 	CacheRead       *int64 `json:"cache_read_tokens"`
 	CacheWrite      *int64 `json:"cache_write_tokens"`
+	CNYMicros       *int64 `json:"cny_micros,omitempty"`
 	CostMicros      int64  `json:"cost_micros"`
 	CostStatus      string `json:"cost_status"`
 	CostWarning     string `json:"cost_warning"`
@@ -311,6 +312,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 			if a.finishRequestTrace(trace, &log) != nil {
 				result.TrackingWarning = "测试统计保存失败，请检查服务日志"
 			}
+			result.CNYMicros = log.CNYMicros
 		}
 		c.JSON(200, result)
 	}()
@@ -329,7 +331,7 @@ func (a *App) testChannelModel(c *gin.Context) {
 	if channel.AccountID != nil {
 		accountID = *channel.AccountID
 	}
-	a.traceAttempt(trace, log, group.ID, accountID, routeRate.Currency, started)
+	a.traceAttempt(trace, log, group.ID, accountID, routeRate, started)
 	trace.setRequest(log, object{"model": input.Model, "stream": input.Stream, "note": "模型测试正文未记录"})
 	// 单次请求，不使用网关重试，也不改变渠道的启用或冷却状态。
 	resp, err := a.doRequest(req, channel.UseProxy)

@@ -149,7 +149,7 @@ func (a *App) doAccountRequest(ctx context.Context, account *Account, method, pa
 			req.AddCookie(&http.Cookie{Name: "new_api_refresh", Value: refresh})
 		}
 	}
-	if !authRequest {
+	if !authRequest && path != "/api/status" {
 		token, err := a.unseal(account.Token)
 		if err != nil {
 			return nil, 0, err
@@ -165,7 +165,7 @@ func (a *App) doAccountRequest(ctx context.Context, account *Account, method, pa
 			req.Header.Set("Cookie", cookie)
 		}
 	}
-	if account.UserID != "" {
+	if account.UserID != "" && path != "/api/status" {
 		req.Header.Set("New-Api-User", account.UserID)
 	}
 	resp, err := a.doRequest(req, account.UseProxy)
@@ -256,14 +256,18 @@ func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot
 	for _, kind := range []string{"balance", "used", "today", "rates", "subscriptions", "announcements"} {
 		updateCollection(parts, kind, "skipped", "等待账户余额接口成功后继续采集")
 	}
+	if account.CNYMode == "auto" {
+		updateCollection(parts, "cny", "skipped", "等待账户余额接口成功后继续采集")
+	}
 	defer func() { account.CollectionState = jsonString(parts) }()
 	now := time.Now()
 	day := usageDay(now)
 	date := day.Format("2006-01-02")
 	if account.TodayDate != date {
-		account.TodayUsed, account.TodayDate = nil, date
+		account.TodayUsed, account.TodayCNY, account.TodayDate = nil, nil, date
 		account.TodayCollectedAt = nil
 	}
+	previousToday, previousUsed := account.TodayUsed, account.Used
 	path := "/api/user/self"
 	if account.Kind == "sub2api" {
 		path = "/api/v1/auth/me"
@@ -364,6 +368,24 @@ func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot
 			updateCollection(parts, "subscriptions", "ok", "订阅采集成功")
 		}
 	}
+	if account.CNYMode == "auto" {
+		if rate := a.fetchCNYRate(ctx, account); rate != nil {
+			account.CNYRate, account.CNYStale = rate, false
+			updateCollection(parts, "cny", "ok", "已获取人民币基础充值比例")
+		} else {
+			account.CNYStale = true
+			updateCollection(parts, "cny", "failed", "充值比例不可用或支付币种不匹配，有旧值时沿用")
+			warnings = append(warnings, cnyCollectionWarning)
+		}
+	}
+	if account.CNYMode != "" {
+		if parts["today"].Status == "ok" {
+			account.TodayCNY = collectedCNY(previousToday, account.TodayCNY, account.TodayUsed, account.CNYRate)
+		}
+		if parts["used"].Status == "ok" {
+			account.UsedCNY = collectedCNY(previousUsed, account.UsedCNY, account.Used, account.CNYRate)
+		}
+	}
 	account.Warnings = strings.Join(warnings, "；")
 	return collectedRates, nil
 }
@@ -444,6 +466,7 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 	account.Status, account.LastError = "ok", ""
 	if err != nil {
 		account.Status, account.LastError = "error", err.Error()
+		account.CNYStale = account.CNYMode == "auto"
 	} else if account.LowBalance > 0 && *account.Balance < account.LowBalance {
 		account.Status = "low"
 	}
@@ -458,6 +481,8 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 	err = a.DB.WithContext(parent).Transaction(func(tx *gorm.DB) error {
 		updates := map[string]any{"balance": account.Balance, "used": account.Used, "today_used": account.TodayUsed, "today_date": account.TodayDate, "status": account.Status, "last_error": account.LastError, "rates": account.Rates, "subscriptions": account.Subscriptions, "announcements": account.Announcements, "warnings": account.Warnings, "checked_at": account.CheckedAt, "next_check_at": account.NextCheckAt, "token": account.Token, "refresh_token": account.RefreshToken, "cookie": account.Cookie, "user_id": account.UserID}
 		updates["today_collected_at"] = account.TodayCollectedAt
+		updates["used_cny"] = account.UsedCNY
+		updates["cny_rate"], updates["cny_stale"], updates["today_cny"] = account.CNYRate, account.CNYStale, account.TodayCNY
 		updates["collection_state"] = account.CollectionState
 		if account.Status == "error" || recovering {
 			if err := recordCollectionAlert(tx, &account, previous, now); err != nil {
@@ -478,7 +503,7 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 		if result.RowsAffected == 0 {
 			return errors.New("账户配置已更新，请重新采集")
 		}
-		if err := tx.Create(&Snapshot{AccountID: account.ID, Balance: account.Balance, Used: account.Used, TodayUsed: account.TodayUsed, TodayDate: account.TodayDate, Currency: account.Currency, Status: account.Status}).Error; err != nil {
+		if err := tx.Create(&Snapshot{CNYQuote: account.CNYQuote, AccountID: account.ID, Balance: account.Balance, Used: account.Used, TodayUsed: account.TodayUsed, TodayDate: account.TodayDate, Currency: account.Currency, Status: account.Status}).Error; err != nil {
 			return err
 		}
 		if account.Status == "error" {

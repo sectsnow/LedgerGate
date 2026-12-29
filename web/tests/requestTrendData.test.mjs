@@ -4,7 +4,7 @@ import { requestTrendFormat, requestTrendMetrics, requestTrendValue } from "../s
 
 test("trend metrics preserve independent units and recorded zero values", () => {
   assert.deepEqual(Object.values(requestTrendMetrics).map(metric => metric.series.map(item => item.key)), [
-    ["requests", "errors"], ["input_tokens", "output_tokens"], ["cost_micros"],
+    ["requests", "errors"], ["input_tokens", "output_tokens"], ["cny_micros"], ["cost_micros"],
   ]);
   const point = { requests: 5, errors: 2, input_tokens: 1001, output_tokens: 0, cost_micros: 1, cost_unknown_requests: 0 };
   for (const key of ["requests", "errors", "input_tokens", "output_tokens", "cost_micros"]) assert.equal(requestTrendValue(point, key), point[key]);

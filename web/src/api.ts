@@ -1,3 +1,5 @@
+import type { CNYTotals } from "./cny";
+
 export async function api<T>(
   path: string,
   method = "GET",
@@ -23,7 +25,10 @@ export async function api<T>(
   return response.status === 204 ? (undefined as T) : response.json();
 }
 
-export type Account = {
+export type CNYQuote = { cny_rate?: number | null; cny_stale?: boolean; today_cny?: number | null; used_cny?: number | null };
+export type Account = CNYQuote & {
+  cny_mode?: "" | "manual" | "auto";
+  payment_currency?: string;
   id: number;
   name: string;
   kind: "newapi" | "sub2api";
@@ -266,6 +271,8 @@ export type RequestLog = {
   cache_write_tokens: number;
   cache_write_1h_tokens: number;
   cost_micros: number;
+  cny_micros?: number;
+  cny_partial?: boolean;
   cost_status: string;
   cost_warning: string;
   cost_source: string;
@@ -293,7 +300,7 @@ export type RequestRecordStats = {
   start: number;
   step: number;
   buckets: number;
-  series: {
+  series: (CNYTotals & {
     at: number;
     requests: number;
     errors: number;
@@ -303,14 +310,14 @@ export type RequestRecordStats = {
     cost_unknown_requests: number;
     cost_partial_requests: number;
     duration_ms: number;
-  }[];
+  })[];
   models: RequestRecordDistribution[];
   channels: RequestRecordDistribution[];
   protocols: RequestRecordDistribution[];
   protocols_retention_days: number;
   protocols_limit: number;
 };
-export type RequestRecordDistribution = {
+export type RequestRecordDistribution = CNYTotals & {
   id: string;
   name: string;
   requests: number;
@@ -327,7 +334,7 @@ export type RequestDetail = {
     response_body: string;
     request_truncated: boolean;
     response_truncated: boolean;
-    attempts: { channel_id: number; channel_name: string; model: string; protocol: string; started_at: string; duration_ms: number; status: number; error: string; reason?: string; upstream_status?: number; upstream_request_id?: string; finish_reason?: string; incomplete_reason?: string; upstream_error_kind?: string; upstream_error_code?: string; cost_micros?: number; first_token_ms?: number }[];
+    attempts: { channel_id: number; channel_name: string; model: string; protocol: string; started_at: string; duration_ms: number; status: number; error: string; reason?: string; upstream_status?: number; upstream_request_id?: string; finish_reason?: string; incomplete_reason?: string; upstream_error_kind?: string; upstream_error_code?: string; cost_micros?: number; cny_rate?: number; cny_micros?: number; cny_stale?: boolean; first_token_ms?: number }[];
   };
 };
 export type Alert = {
@@ -454,6 +461,10 @@ export type NotificationDelivery = {
   updated_at: string;
 };
 export type BalanceDay = {
+  balance_cny: number | null;
+  consumption_cny: number | null;
+  cny_balance_accounts: number;
+  cny_consumption_accounts: number;
   date: string;
   balance: number | null;
   consumption: number | null;
@@ -461,6 +472,13 @@ export type BalanceDay = {
   consumption_accounts: number;
 };
 export type AccountSummary = {
+  balance_cny: number | null;
+  today_cny: number | null;
+  used_cny: number | null;
+  cny_balance_accounts: number;
+  cny_today_accounts: number;
+  cny_used_accounts: number;
+  cny_stale_accounts: number;
   currency: string;
   accounts: number;
   balance: number | null;
@@ -473,7 +491,7 @@ export type AccountSummary = {
   minimum: { account_id: number; name: string; balance: number } | null;
   history: BalanceDay[];
 };
-export type Overview = {
+export type Overview = CNYTotals & {
   requests: number;
   errors: number;
   input_tokens: number;
@@ -485,10 +503,10 @@ export type Overview = {
   accounting?: { usage?: AccountingFailure; diagnostics?: AccountingFailure };
   account_summaries: AccountSummary[];
   activity: RequestDay[];
-  series?: ({ hour: number; requests: number } & Partial<Pick<RequestDay, "errors" | "input_tokens" | "output_tokens" | "cost_micros" | "cost_unknown_requests" | "cost_partial_requests">>)[];
+  series?: (CNYTotals & { hour: number; requests: number } & Partial<Pick<RequestDay, "errors" | "input_tokens" | "output_tokens" | "cost_micros" | "cost_unknown_requests" | "cost_partial_requests">>)[];
 };
 type AccountingFailure = { count: number; pending?: number; at: string; request_id: string; message: string };
-export type RequestDay = {
+export type RequestDay = CNYTotals & {
   date: string;
   requests: number;
   errors: number;
@@ -502,7 +520,7 @@ export type RequestDay = {
   cost_partial_requests?: number;
   cost_partial_micros?: number;
 };
-export type AttemptQuality = {
+export type AttemptQuality = CNYTotals & {
   channel_id: number;
   name: string;
   upstream_model: string;

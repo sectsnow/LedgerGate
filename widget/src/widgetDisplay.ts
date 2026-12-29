@@ -16,8 +16,8 @@ export function windowOperationQueue() {
 export const badgeMetrics = ["tokens", "requests", "balance", "today"] as const;
 export type BadgeMetric = typeof badgeMetrics[number];
 export type DockSide = "left" | "right" | null;
-export type DisplayPrefs = { autoHide: boolean; keepExpanded: boolean; avoidFullscreen: boolean; metric: BadgeMetric; currency: string; rotate: boolean; metrics: BadgeMetric[] };
-export const defaultDisplayPrefs: DisplayPrefs = { autoHide: true, keepExpanded: false, avoidFullscreen: true, metric: "tokens", currency: "", rotate: false, metrics: ["tokens", "requests"] };
+export type DisplayPrefs = { preferCNY: boolean; autoHide: boolean; keepExpanded: boolean; avoidFullscreen: boolean; metric: BadgeMetric; currency: string; rotate: boolean; metrics: BadgeMetric[] };
+export const defaultDisplayPrefs: DisplayPrefs = { preferCNY: false, autoHide: true, keepExpanded: false, avoidFullscreen: true, metric: "tokens", currency: "", rotate: false, metrics: ["tokens", "requests"] };
 export type BadgeState = { mode: "panel" | "badge"; geometry: WindowState | null; side: DockSide; offset: number };
 
 export function parseDisplayPrefs(raw: string | null): DisplayPrefs {
@@ -26,6 +26,7 @@ export function parseDisplayPrefs(raw: string | null): DisplayPrefs {
     if (!value || typeof value !== "object" || Array.isArray(value)) return { ...defaultDisplayPrefs };
     const metrics = Array.isArray(value.metrics) ? badgeMetrics.filter(item => value.metrics.includes(item)) : defaultDisplayPrefs.metrics;
     return {
+      preferCNY: value.preferCNY === true,
       autoHide: typeof value.autoHide === "boolean" ? value.autoHide : true,
       keepExpanded: value.keepExpanded === true, avoidFullscreen: value.avoidFullscreen !== false,
       metric: badgeMetrics.includes(value.metric) ? value.metric : "tokens",
@@ -90,13 +91,14 @@ export function expandGeometry(panel: WindowState, badge: WindowState, monitors:
 const beijingDate = (now: number) => new Date(now + 8 * 3600_000).toISOString().slice(0, 10);
 export const metricLabels: Record<BadgeMetric, string> = { tokens: "今日 Token", requests: "今日请求", balance: "账户余额", today: "今日实际消费" };
 
-export function badgeReading(overview: Overview | null, metric: BadgeMetric, currency: string, lastSuccess: number | null, error: string, now: number) {
+export function badgeReading(overview: Overview | null, metric: BadgeMetric, currency: string, lastSuccess: number | null, error: string, now: number, preferCNY = false) {
   const stale = !!error || !lastSuccess || now - lastSuccess > 90_000 || overview?.date !== beijingDate(now);
   let value: number | null = null;
   let label = metricLabels[metric];
   let detail = "";
   let warning = false;
   let unit = "";
+  let converted = false;
   if (overview) {
     if (metric === "tokens") value = overview.input_tokens + overview.output_tokens;
     else if (metric === "requests") value = overview.requests;
@@ -111,6 +113,19 @@ export function badgeReading(overview: Overview | null, metric: BadgeMetric, cur
         const unknownTime = metric === "balance" ? group.checkedCount < group.accounts : group.todayCheckedCount < group.todayCount;
         warning = !group.currency || group.attention || unknownTime || (metric === "balance" ? group.balanceCount : group.todayCount) < group.accounts || (collected != null && beijingDate(collected) !== beijingDate(now));
         detail = `已采集 ${metric === "balance" ? group.balanceCount : group.todayCount}/${group.accounts} 个账户；${metric === "today" ? "消费成功采集" : "上游检查"}${unknownTime || collected == null ? "时间未知" : `最早 ${new Date(collected).toLocaleString("zh-CN")}`}`;
+        const estimate = metric === "balance" ? group.balanceCNY : group.todayCNY;
+        if (estimate != null) {
+          const covered = metric === "balance" ? group.balanceConverted : group.todayConverted;
+          detail += ` · 已折算 ${covered}/${group.accounts}${group.staleRates ? " · 比例过期" : ""}`;
+          if (preferCNY) {
+            detail += ` · 原值 ${amount(value, unit)}`;
+            value = estimate;
+            unit = "CNY";
+            converted = true;
+            label = metric === "balance" ? "余额估算" : "今日估算";
+            warning ||= covered !== group.accounts || !!group.staleRates;
+          } else detail += ` · 约 ${amount(estimate, "CNY")}`;
+        }
       } else { warning = true; detail = groups.length > 1 ? "请在浮标设置中选择币种" : "暂无账户数据"; }
     }
   }
@@ -119,7 +134,7 @@ export function badgeReading(overview: Overview | null, metric: BadgeMetric, cur
   const exact = valid ? (metric === "balance" || metric === "today" ? amount(value, unit) : value!.toLocaleString("zh-CN")) : "未提供";
   const status = !overview ? "empty" : stale ? "stale" : warning || !valid ? "warning" : "ok";
   const statusText = { empty: "等待数据", stale: "旧数据", warning: "采集提醒", ok: "正常" }[status];
-  return { label, value: unit === "USD" && valid ? `$${compact}` : compact, status, statusText,
+  return { label, value: converted ? `¥${compact}` : unit === "USD" && valid ? `$${compact}` : compact, status, statusText,
     title: `${metricLabels[metric]}：${exact}\n${statusText}${error ? ` · ${error}` : ""}${lastSuccess ? `\n获取于 ${new Date(lastSuccess).toLocaleString("zh-CN")}` : ""}${detail ? `\n${detail}` : ""}\n单击展开；右键设置`,
   };
 }

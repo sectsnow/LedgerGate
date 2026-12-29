@@ -1,3 +1,4 @@
+import { requestYuan } from "./cny.ts";
 import type { ReactNode } from "react";
 import { ArrowRight, BrainCircuit, ChevronRight, CircleAlert, Clock3, Coins, FileInput, FileOutput, FileText, Gauge, HardDriveDownload, HardDriveUpload, KeyRound, Network, Percent, Radio, ReceiptText, Timer } from "lucide-react";
 import type { ChannelRow, RequestLog } from "./api";
@@ -49,7 +50,7 @@ export function CostDetails({ row, pending, expanded = false }: { row: RequestLo
   const unavailable = pending ? "等待核算" : "无法估算";
   const missingUsage = pending ? "等待用量" : "用量缺失";
   const partial = row.cost_status === "partial";
-  const total = pending || row.cost_status === "unknown" ? unavailable : money(row.cost_micros);
+  const total = pending || row.cost_status === "unknown" ? unavailable : money(row.cost_micros) + requestYuan(row);
   const finalCost = pending ? null : detail?.attempt_cost_micros ?? (row.attempts <= 1 || row.metrics_version < 3 ? row.cost_status === "unknown" ? null : row.cost_micros : null);
   if (row.summary_only || !detail) {
     if (pending) return null;
@@ -114,7 +115,7 @@ export default function RequestMetrics({ row, channel, small = false, detail = f
   const channelName = row.channel_name || channel?.channel.name || (row.channel_id ? `渠道 #${row.channel_id}` : "未选择渠道");
   const channelLabel = formatChannelLabel(channelName, row.account_name);
   const showRouting = row.routing_reason && (detail || !["按优先级选择可用成员", "按权重分配到此成员", "使用手动选定的成员", "备用亲和期内继续使用当前成员"].includes(row.routing_reason));
-  const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : <><span className="financial-number">{money(row.cost_micros)}</span>{row.cost_status === "partial" && "（部分）"}</>;
+  const cost = pending ? "等待核算" : row.cost_status === "unknown" ? "无法估算" : <><span className="financial-number">{money(row.cost_micros)}{requestYuan(row)}</span>{row.cost_status === "partial" && "（部分）"}</>;
   const startedAt = row.started_at || row.created_at;
   const started = date(startedAt);
   const timeLabel = modern ? "开始时间" : "记录时间";

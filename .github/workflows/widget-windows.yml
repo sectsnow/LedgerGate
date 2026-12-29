@@ -8,6 +8,7 @@ on:
     paths:
       - "widget/**"
       - "web/src/insightMetrics.ts"
+      - "web/src/cny.ts"
 
 permissions:
   contents: read
@@ -32,7 +33,7 @@ jobs:
             exit 0
           fi
           previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)
-          if [[ -n "$previous" ]] && git diff --quiet "$previous" "$GITHUB_SHA" -- widget web/src/insightMetrics.ts; then
+          if [[ -n "$previous" ]] && git diff --quiet "$previous" "$GITHUB_SHA" -- widget web/src/insightMetrics.ts web/src/cny.ts; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"

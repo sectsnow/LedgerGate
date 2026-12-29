@@ -40,7 +40,7 @@ func TestWidgetCredentialAndOverview(t *testing.T) {
 	today := usageDay(time.Now()).Format("2006-01-02")
 	collectedAt := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
 	accounts := []Account{
-		{Name: "显示账户", Currency: "USD", Balance: floatPointer(12), TodayUsed: floatPointer(2), TodayDate: today, TodayCollectedAt: &collectedAt, IntervalSeconds: 300, Enabled: true, Status: "ok", Token: "private-token", Warnings: "private-warning: 今日消费采集失败", LastError: "private-error", BaseURL: "https://private.example"},
+		{Name: "显示账户", CNYMode: "manual", CNYQuote: CNYQuote{CNYRate: floatPointer(2), TodayCNY: floatPointer(3)}, Currency: "USD", Balance: floatPointer(12), TodayUsed: floatPointer(2), TodayDate: today, TodayCollectedAt: &collectedAt, IntervalSeconds: 300, Enabled: true, Status: "ok", Token: "private-token", Warnings: "private-warning: 今日消费采集失败", LastError: "private-error", BaseURL: "https://private.example"},
 		{Currency: "CNY", Balance: floatPointer(0), TodayUsed: floatPointer(99), TodayDate: "2000-01-01", TodayCollectedAt: &collectedAt, Status: "error"},
 	}
 	if err := a.DB.Create(&accounts).Error; err != nil {
@@ -71,6 +71,9 @@ func TestWidgetCredentialAndOverview(t *testing.T) {
 		t.Fatal("widget exposed fields beyond its scope", w.Body.String())
 	}
 	first := overview.Accounts[0]
+	if first.BalanceCNY == nil || *first.BalanceCNY != 24 || first.TodayCNY == nil || *first.TodayCNY != 3 || strings.Contains(w.Body.String(), "cny_rate") {
+		t.Fatal("incorrect converted widget amounts", w.Body.String())
+	}
 	if first.ID != accounts[0].ID || first.Name != "显示账户" || first.TodayCollectedAt == nil || !first.TodayCollectedAt.Equal(collectedAt) || first.IntervalSeconds != 300 || len(first.CollectionNotes) != 1 || first.CollectionNotes[0] != "今日消费采集提醒" || overview.Accounts[1].TodayCollectedAt != nil {
 		t.Fatal("collection details lost their identity, precise timestamp or safe classification", w.Body.String())
 	}
@@ -104,7 +107,7 @@ func TestWidgetPeriodTotalsAndRankings(t *testing.T) {
 	today := usageDay(time.Now())
 	days := []RequestDay{
 		{Date: today.Format("2006-01-02"), Requests: 2, Errors: 1, InputTokens: 100, OutputTokens: 20, CacheReadTokens: 30, CacheWriteTokens: 5, CacheWrite1hTokens: 2, CacheSampleRequests: 1, CacheSampleInputTokens: 40, CacheSampleReadTokens: 20, CacheHitRequests: 1, CacheWriteSampleRequests: 1, CostMicros: 200000, CostUnknownRequests: 1},
-		{Date: today.AddDate(0, 0, -1).Format("2006-01-02"), Requests: 2, InputTokens: 100, OutputTokens: 30, CacheReadTokens: 10, CostMicros: 100000},
+		{Date: today.AddDate(0, 0, -1).Format("2006-01-02"), Requests: 2, InputTokens: 100, OutputTokens: 30, CacheReadTokens: 10, CostMicros: 100000, CNYTotals: CNYTotals{CNYKnown: 2, CNYMicros: 500000}},
 		{Date: today.AddDate(0, 0, -8).Format("2006-01-02"), Requests: 1, InputTokens: 80, OutputTokens: 20},
 		{Date: today.AddDate(0, 0, -30).Format("2006-01-02"), Requests: 99, InputTokens: 9999},
 	}
@@ -113,8 +116,8 @@ func TestWidgetPeriodTotalsAndRankings(t *testing.T) {
 	}
 	hours := []RequestHour{
 		{Hour: today.Add(time.Hour).Unix(), ChannelID: 1, ChannelName: "主渠道", Model: "alpha", Requests: 2, InputTokens: 100, OutputTokens: 20, ObservedRequests: 2, FirstAttemptSuccesses: 1, FailedRequests: 1},
-		{Hour: today.AddDate(0, 0, -1).Add(time.Hour).Unix(), ChannelID: 1, ChannelName: "主渠道", Model: "alpha", Requests: 1, InputTokens: 40, OutputTokens: 10, ObservedRequests: 1, RetriedSuccesses: 1},
-		{Hour: today.AddDate(0, 0, -1).Add(time.Hour).Unix(), ChannelID: 2, ChannelName: "备用渠道", Model: "beta", Requests: 1, InputTokens: 60, OutputTokens: 20},
+		{Hour: today.AddDate(0, 0, -1).Add(time.Hour).Unix(), ChannelID: 1, ChannelName: "主渠道", Model: "alpha", Requests: 1, InputTokens: 40, OutputTokens: 10, ObservedRequests: 1, RetriedSuccesses: 1, CNYTotals: CNYTotals{CNYKnown: 1, CNYMicros: 100000}},
+		{Hour: today.AddDate(0, 0, -1).Add(time.Hour).Unix(), ChannelID: 2, ChannelName: "备用渠道", Model: "beta", Requests: 1, InputTokens: 60, OutputTokens: 20, CNYTotals: CNYTotals{CNYKnown: 1, CNYMicros: 400000}},
 		{Hour: today.AddDate(0, 0, -8).Add(time.Hour).Unix(), ChannelID: 2, ChannelName: "备用渠道", Model: "beta", Requests: 1, InputTokens: 80, OutputTokens: 20},
 	}
 	if err := a.DB.Create(&hours).Error; err != nil {
@@ -131,6 +134,9 @@ func TestWidgetPeriodTotalsAndRankings(t *testing.T) {
 		return body.Period
 	}
 	week := read("?days=7")
+	if week.CNYKnown != 2 || week.CNYMicros != 500000 || len(week.CNYModels) != 2 || week.CNYModels[0].Name != "beta" || len(week.CNYChannels) != 2 || week.CNYChannels[0].Name != "备用渠道" {
+		t.Fatalf("unexpected CNY totals or ranking: %+v", week)
+	}
 	if week.CacheSampleRequests != 1 || week.CacheSampleInputTokens != 40 || week.CacheSampleReadTokens != 20 || week.CacheHitRequests != 1 || week.CacheWriteSampleRequests != 1 || week.CacheWrite1hTokens != 2 || week.Quality == nil || week.Quality.ObservedRequests != 3 || week.Quality.FirstAttemptSuccesses != 1 || week.Quality.RetriedSuccesses != 1 || week.Quality.FailedRequests != 1 {
 		t.Fatalf("cache and quality samples lost or historical records counted as known: %+v, %+v", week, week.Quality)
 	}

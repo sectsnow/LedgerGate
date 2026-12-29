@@ -1,3 +1,4 @@
+import { addCNY, cnySubtotal, yuan } from "./cny";
 import { useEffect, useState, type ReactNode } from "react";
 import { Activity, Boxes, CalendarDays, ChevronDown, Coins, Timer } from "lucide-react";
 import { api, protocolNames, type RequestRecordDistribution, type RequestRecordStats } from "./api";
@@ -32,20 +33,21 @@ function Donut({ values, label }: { values: number[]; label: string }) {
 }
 
 function DistributionCard({ title, dimension, items, loading, note }: { title: string; dimension: string; items: Distribution[]; loading: boolean; note?: string }) {
-  const [metric, setMetric] = useState<"tokens" | "cost">("tokens");
+  const [metric, setMetric] = useState<"tokens" | "cost" | "cny">("tokens");
   const rows = requestRecordDistributionRows(items, metric);
-  const metricValue = (item: Distribution) => metric === "tokens" ? item.tokens : item.cost_micros;
+  const metricValue = (item: Distribution) => metric === "tokens" ? item.tokens : metric === "cny" ? item.cny_micros ?? 0 : item.cost_micros;
   return <section className="panel request-summary-card">
     <div className="request-summary-card-heading">
       <h2>{title}</h2>
       <div className="balance-period" role="group" aria-label={`${title}统计指标`}>
         <button type="button" aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>Token</button>
-        <button type="button" aria-pressed={metric === "cost"} onClick={() => setMetric("cost")}>费用</button>
+        <button type="button" aria-pressed={metric === "cost"} onClick={() => setMetric("cost")}>美元</button>
+        <button type="button" aria-pressed={metric === "cny"} onClick={() => setMetric("cny")}>人民币</button>
       </div>
     </div>
     {note && <p className="field-hint">{note}</p>}
     {rows.length ? <div className="request-distribution-layout">
-      <Donut values={rows.map(metricValue)} label={`${title} · ${metric === "cost" ? "费用" : "Token"}`} />
+      <Donut values={rows.map(metricValue)} label={`${title} · ${metric === "cost" ? "美元" : metric === "cny" ? "人民币" : "Token"}`} />
       <div className="request-distribution-table">
         <table aria-label={title}>
           <thead><tr><th scope="col">{dimension}</th><th scope="col">请求</th><th scope="col">Token</th><th scope="col">费用</th></tr></thead>
@@ -53,8 +55,8 @@ function DistributionCard({ title, dimension, items, loading, note }: { title: s
             <td title={item.name}><i style={{ background: colors[index % colors.length] }} aria-hidden="true" />{item.name}</td>
             <td>{item.requests.toLocaleString("zh-CN")}</td>
             <td title={item.tokens.toLocaleString("zh-CN")}>{compact(item.tokens)}</td>
-            <td title={`${item.cost_unknown_requests.toLocaleString("zh-CN")} 次费用未知${item.cost_partial_requests ? `，${item.cost_partial_requests.toLocaleString("zh-CN")} 次仅计已知费用` : ""}`}>
-              {item.cost_unknown_requests >= item.requests ? "—" : `$${(item.cost_micros / 1e6).toFixed(4)}`}
+            <td title={metric === "cny" ? cnySubtotal(item, item.requests) : `${item.cost_unknown_requests.toLocaleString("zh-CN")} 次费用未知${item.cost_partial_requests ? `，${item.cost_partial_requests.toLocaleString("zh-CN")} 次仅计已知费用` : ""}`}>
+              {metric === "cny" ? <>{yuan((item.cny_micros ?? 0) / 1e6)}{(item.cny_known !== item.requests || !!item.cny_partial) && <small className="table-sub">部分</small>}</> : item.cost_unknown_requests >= item.requests ? "—" : `$${(item.cost_micros / 1e6).toFixed(4)}`}
             </td>
           </tr>)}</tbody>
         </table>
@@ -87,6 +89,7 @@ export default function RequestRecordSummary({ revision, range, onRangeChange }:
   }, [range, granularity, revision]);
 
   const totals = stats?.series.reduce((sum, point) => ({
+    ...addCNY(sum, point),
     requests: sum.requests + point.requests,
     errors: sum.errors + point.errors,
     inputTokens: sum.inputTokens + point.input_tokens,
@@ -95,7 +98,7 @@ export default function RequestRecordSummary({ revision, range, onRangeChange }:
     unknownCosts: sum.unknownCosts + point.cost_unknown_requests,
     partialCosts: sum.partialCosts + point.cost_partial_requests,
     durationMS: sum.durationMS + point.duration_ms,
-  }), { requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, costMicros: 0, unknownCosts: 0, partialCosts: 0, durationMS: 0 });
+  }), { cny_micros: 0, cny_known: 0, cny_partial: 0, requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, costMicros: 0, unknownCosts: 0, partialCosts: 0, durationMS: 0 });
   const totalTokens = (totals?.inputTokens ?? 0) + (totals?.outputTokens ?? 0);
   const averageDuration = totals?.requests ? totals.durationMS / totals.requests : 0;
   const cost = totals && totals.requests > 0 && totals.unknownCosts >= totals.requests ? "—" : `$${((totals?.costMicros ?? 0) / 1e6).toFixed(4)}`;
@@ -115,7 +118,7 @@ export default function RequestRecordSummary({ revision, range, onRangeChange }:
     <div className="stats-grid request-summary-stats">
       <SummaryStat label="总请求数" value={totals ? totals.requests.toLocaleString("zh-CN") : "—"} note={totals ? `${compact(totals.errors)} 次失败／取消` : undefined} icon={<Activity size={20} />} tone="traffic" />
       <SummaryStat label="总 Token" value={totals ? compact(totalTokens) : "—"} note={totals ? `输入 ${compact(totals.inputTokens)} · 输出 ${compact(totals.outputTokens)}` : undefined} icon={<Boxes size={20} />} tone="usage" />
-      <SummaryStat label="费用估算" value={totals ? cost : "—"} note={costNote} icon={<Coins size={20} />} tone="cost" />
+      <SummaryStat label="费用估算" value={totals ? cost : "—"} note={[totals && cnySubtotal(totals, totals.requests), costNote].filter(Boolean).join(" · ")} icon={<Coins size={20} />} tone="cost" />
       <SummaryStat label="平均耗时" value={totals?.requests ? averageDuration < 1000 ? `${averageDuration.toFixed(0)} ms` : `${(averageDuration / 1000).toFixed(2)} s` : "—"} icon={<Timer size={20} />} tone="duration" />
     </div>
     <div className="request-summary-content">

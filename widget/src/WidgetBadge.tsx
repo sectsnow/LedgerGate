@@ -39,7 +39,7 @@ export default function WidgetBadge(props: Props) {
     }, 500);
     return () => window.clearInterval(timer);
   }, [menuOpen]);
-  const reading = badgeReading(props.overview, metric, props.prefs.currency, props.lastSuccess, props.error || localError, now);
+  const reading = badgeReading(props.overview, metric, props.prefs.currency, props.lastSuccess, props.error || localError, now, props.prefs.preferCNY);
   const run = (action: () => Promise<void>) => { setMenuOpen(false); void action().catch(reason => setLocalError(String(reason))); };
   async function contextMenu(position?: LogicalPosition) {
     if (props.busy) return;

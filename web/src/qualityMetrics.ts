@@ -8,7 +8,7 @@ export type QualityMetricsRow = {
 export function qualityPreferences(raw:string|null) {
   try {
     const value=JSON.parse(raw??"null");
-    return {group:value?.group==="model" ? "model" : "channel",model:typeof value?.model==="string" && value.model.length<=200 ? value.model : "",sort:["requests","success","latency","cost","cache","first"].includes(value?.sort) ? value.sort as string : "requests"};
+    return {group:value?.group==="model" ? "model" : "channel",model:typeof value?.model==="string" && value.model.length<=200 ? value.model : "",sort:["requests","success","latency","cost","cny","cache","first"].includes(value?.sort) ? value.sort as string : "requests"};
   } catch {return {group:"channel",model:"",sort:"requests"};}
 }
 export function qualityMetrics(row: QualityMetricsRow) {

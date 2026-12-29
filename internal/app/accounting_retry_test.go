@@ -21,6 +21,8 @@ func TestAccountingRetryIsPrivateIdempotentAndVisible(t *testing.T) {
 		CostMicros: 25, CostStatus: "estimated", InputTokens: 3, UsageRecorded: true, MetricsVersion: 2, CreatedAt: started,
 		Error: "private request secret", CostWarning: "private warning secret", UsageWarning: "private upstream note"}
 	trace := a.beginRequestTrace(&log)
+	a.traceAttempt(trace, log, 1, 1, requestRate{Currency: "USD", CNYRate: floatPointer(7.2)}, started)
+	trace.attemptMetrics(log, time.Time{}, upstreamDiagnostic{})
 	trace.setRequest(log, object{"prompt": "private body secret", "api_key": "private credential"})
 	trace.appendResponse([]byte(`{"output":"private response secret"}`))
 	failed := true
@@ -69,8 +71,12 @@ func TestAccountingRetryIsPrivateIdempotentAndVisible(t *testing.T) {
 		t.Fatal("second retry failed", err)
 	}
 	var day RequestDay
-	if err := a.DB.First(&day, "date = ?", usageDay(started).Format("2006-01-02")).Error; err != nil || day.Requests != 1 || day.CostMicros != 25 {
+	if err := a.DB.First(&day, "date = ?", usageDay(started).Format("2006-01-02")).Error; err != nil || day.Requests != 1 || day.CostMicros != 25 || day.CNYKnown != 1 || day.CNYMicros != 180 {
 		t.Fatal("usage was missing or counted more than once", day, err)
+	}
+	var attempt RequestAttemptHour
+	if err := a.DB.First(&attempt).Error; err != nil || attempt.CNYKnown != 1 || attempt.CNYMicros != 180 {
+		t.Fatal("retry lost the attempt cost", attempt, err)
 	}
 	var keyUsageRow KeyUsageDay
 	if err := a.DB.First(&keyUsageRow, "key_id = ?", key.ID).Error; err != nil || keyUsageRow.Requests != 1 || keyUsageRow.CostMicros != 25 {

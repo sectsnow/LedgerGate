@@ -39,6 +39,10 @@ pub struct WidgetAccount {
     currency: String,
     balance: Option<f64>,
     today_used: Option<f64>,
+    balance_cny: Option<f64>,
+    today_cny: Option<f64>,
+    #[serde(default)]
+    cny_stale: bool,
     today_date: String,
     status: String,
     enabled: bool,
@@ -52,8 +56,18 @@ pub struct WidgetAccount {
     has_warning: bool,
 }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct CnyTotals {
+    cny_micros: i64,
+    cny_known: i64,
+    cny_partial: i64,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WidgetRank {
+    #[serde(flatten)]
+    cny: CnyTotals,
     name: String,
     requests: i64,
     tokens: i64,
@@ -61,6 +75,8 @@ pub struct WidgetRank {
 
 #[derive(Serialize, Deserialize)]
 pub struct WidgetTrend {
+    #[serde(flatten)]
+    cny: CnyTotals,
     date: String,
     available: bool,
     requests: i64,
@@ -139,6 +155,8 @@ pub struct AdvancedReport {
 
 #[derive(Serialize, Deserialize)]
 pub struct WidgetPeriod {
+    #[serde(flatten)]
+    cny: CnyTotals,
     #[serde(default)]
     insights: Option<AdvancedReport>,
     days: u8,
@@ -173,6 +191,10 @@ pub struct WidgetPeriod {
     trend: Vec<WidgetTrend>,
     models: Vec<WidgetRank>,
     channels: Vec<WidgetRank>,
+    #[serde(default)]
+    cny_models: Vec<WidgetRank>,
+    #[serde(default)]
+    cny_channels: Vec<WidgetRank>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -431,6 +453,11 @@ mod tests {
         assert!(period.cache_sample_requests.is_none());
         assert!(period.quality.is_none());
         let mut value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(period.cny.cny_known, 0);
+        value["period"]["cny_micros"] = 456.into();
+        value["period"]["cny_known"] = 2.into();
+        value["period"]["trend"][1]["cny_partial"] = 1.into();
+        value["period"]["cny_models"] = serde_json::json!([{"name":"a","requests":1,"tokens":1,"cny_micros":123,"cny_known":1}]);
         value["period"]["cost_partial_requests"] = 1.into();
         value["period"]["cost_partial_micros"] = 234.into();
         value["period"]["trend"][1]["cost_partial_requests"] = 1.into();
@@ -444,6 +471,10 @@ mod tests {
         value["period"]["insights"] = serde_json::json!({"samples":2,"duration":{"samples":2,"p50_ms":100,"p95_ms":200},"first":{"samples":0,"p50_ms":null,"p95_ms":null},"retry_eligible":1,"retry_rescued":1,"wait_samples":2,"wait_ms":500,"savings_samples":1,"baseline_micros":100,"actual_micros":120,"errors":[{"name":"请求等待超时","count":1}],"comparisons":[],"comparison_total":0,"trend":[{"date":"2026-11-25","samples":1,"input_tokens":100,"read_tokens":40}]});
         let overview: WidgetOverview = serde_json::from_value(value).unwrap();
         let encoded = serde_json::to_value(overview).unwrap();
+        assert_eq!(encoded["period"]["cny_micros"], 456);
+        assert_eq!(encoded["period"]["cny_known"], 2);
+        assert_eq!(encoded["period"]["trend"][1]["cny_partial"], 1);
+        assert_eq!(encoded["period"]["cny_models"][0]["cny_micros"], 123);
         assert_eq!(encoded["period"]["cost_partial_requests"], 1);
         assert_eq!(encoded["period"]["cost_partial_micros"], 234);
         assert_eq!(encoded["period"]["trend"][1]["cost_partial_requests"], 1);

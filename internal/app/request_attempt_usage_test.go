@@ -30,11 +30,18 @@ func TestFailoverAccountsForEachAttempt(t *testing.T) {
 			primary := createChannel(t, h, cookie, "primary", failing.URL, "openai")
 			secondary := createChannel(t, h, cookie, "secondary", working.URL, "openai")
 			token := createGroup(t, h, cookie, []Channel{primary, secondary}, "weighted")
-			account := Account{Name: "primary account", Enabled: true, Currency: "USD"}
+			account := Account{Name: "primary account", Enabled: true, Currency: "USD", CNYMode: "manual", CNYQuote: CNYQuote{CNYRate: floatPointer(1)}}
 			if err := a.DB.Create(&account).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := a.DB.Model(&primary).Update("account_id", account.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			backup := Account{Name: "secondary account", Enabled: true, Currency: "USD", CNYMode: "manual", CNYQuote: CNYQuote{CNYRate: floatPointer(7.2)}}
+			if err := a.DB.Create(&backup).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := a.DB.Model(&secondary).Update("account_id", backup.ID).Error; err != nil {
 				t.Fatal(err)
 			}
 			body := `{"model":"my-model","messages":[{"role":"user","content":"hi"}]}`
@@ -44,6 +51,9 @@ func TestFailoverAccountsForEachAttempt(t *testing.T) {
 			log := latestRequestForTest(t, a)
 			if log.CostMicros != first.cost || log.CostStatus != first.status || log.InputTokens != 100 || log.OutputTokens != 50 || log.Attempts != 2 {
 				t.Fatalf("unexpected request total %+v", log)
+			}
+			if log.CNYMicros == nil || *log.CNYMicros != first.cost-600+4320 || log.CNYPartial != (first.status == "partial") {
+				t.Fatalf("each attempt must use its own account rate: %+v", log)
 			}
 			_, detail, ok := a.cachedRequestDetail(log.ID)
 			if !ok || len(detail.Attempts) != 2 || detail.Attempts[0].UpstreamErrorCode != "insufficient_quota" || strings.Contains(detail.Attempts[0].Error, "private response text") {

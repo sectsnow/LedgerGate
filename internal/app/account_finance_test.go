@@ -72,11 +72,17 @@ func TestAccountFinanceCoversDatesCurrencyAndAttempts(t *testing.T) {
 		for offset := range 8 {
 			date := today.AddDate(0, 0, -offset)
 			row := Snapshot{AccountID: account.ID, TodayUsed: floatPointer(5), TodayDate: date.Format("2006-01-02"), Status: "ok", Currency: account.Currency, CreatedAt: date}
+			if account.Currency == "USD" && offset <= 5 {
+				row.TodayCNY = floatPointer(10)
+			}
 			if err := a.DB.Create(&row).Error; err != nil {
 				t.Fatal(err)
 			}
 		}
 		row := RequestAttemptHour{Hour: today.Add(-5 * time.Hour).Unix(), GroupID: 1, ChannelID: 1, AccountID: account.ID, Currency: account.Currency, Attempts: 5, KnownCosts: 4, CostMicros: 10_000_000}
+		if account.Currency == "USD" {
+			row.CNYKnown, row.CNYMicros = 2, 9_000_000
+		}
 		if err := a.DB.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -89,6 +95,9 @@ func TestAccountFinanceCoversDatesCurrencyAndAttempts(t *testing.T) {
 	usd, cny := response.Items[0], response.Items[1]
 	if usd.ForecastSamples != 7 || usd.ActualDays != 7 || usd.AverageDaily == nil || *usd.AverageDaily != 5 || usd.RemainingDays == nil || *usd.RemainingDays != 11 || usd.Actual == nil || *usd.Actual != 35 || usd.Difference == nil || *usd.Difference != 25 || usd.KnownCosts != 4 || usd.Attempts != 5 {
 		t.Fatalf("incorrect forecast or reconciliation: %+v", usd)
+	}
+	if usd.ActualCNY == nil || *usd.ActualCNY != 50 || usd.CNYDays != 5 || usd.CNYKnown != 2 || usd.CNYMicros != 9_000_000 || cny.ActualCNY != nil {
+		t.Fatalf("conversion coverage lost: %+v", response.Items)
 	}
 	if cny.Difference != nil || cny.Actual == nil || *cny.Actual != 35 || cny.EstimatedMicros != 10_000_000 {
 		t.Fatalf("mixed currencies in reconciliation: %+v", cny)

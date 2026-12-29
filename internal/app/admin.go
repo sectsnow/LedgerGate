@@ -319,7 +319,7 @@ func (a *App) accounts(c *gin.Context) {
 	today := usageDay(time.Now()).Format("2006-01-02")
 	for _, item := range items {
 		if item.TodayDate != today {
-			item.TodayUsed = nil
+			item.TodayUsed, item.TodayCNY = nil, nil
 			item.TodayCollectedAt = nil
 		}
 		result = append(result, gin.H{"account": item, "has_token": item.Token != "", "has_refresh_token": item.RefreshToken != "", "has_password": item.Password != "", "has_login_extra": item.LoginExtra != ""})
@@ -328,24 +328,27 @@ func (a *App) accounts(c *gin.Context) {
 }
 
 type accountInput struct {
-	UseProxy        *bool   `json:"use_proxy"`
-	LoginExtra      string  `json:"login_extra"`
-	ClearLoginExtra bool    `json:"clear_login_extra"`
-	Name            string  `json:"name"`
-	Kind            string  `json:"kind"`
-	BaseURL         string  `json:"base_url"`
-	Enabled         bool    `json:"enabled"`
-	AuthMode        string  `json:"auth_mode"`
-	Username        string  `json:"username"`
-	Password        string  `json:"password"`
-	Token           string  `json:"token"`
-	RefreshToken    string  `json:"refresh_token"`
-	UserID          string  `json:"user_id"`
-	Currency        string  `json:"currency"`
-	QuotaPerUnit    float64 `json:"quota_per_unit"`
-	LowBalance      float64 `json:"low_balance"`
-	BlockEmpty      bool    `json:"block_empty"`
-	IntervalSeconds int     `json:"interval_seconds"`
+	CNYMode         *string  `json:"cny_mode"`
+	PaymentCurrency string   `json:"payment_currency"`
+	CNYRate         *float64 `json:"cny_rate"`
+	UseProxy        *bool    `json:"use_proxy"`
+	LoginExtra      string   `json:"login_extra"`
+	ClearLoginExtra bool     `json:"clear_login_extra"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	BaseURL         string   `json:"base_url"`
+	Enabled         bool     `json:"enabled"`
+	AuthMode        string   `json:"auth_mode"`
+	Username        string   `json:"username"`
+	Password        string   `json:"password"`
+	Token           string   `json:"token"`
+	RefreshToken    string   `json:"refresh_token"`
+	UserID          string   `json:"user_id"`
+	Currency        string   `json:"currency"`
+	QuotaPerUnit    float64  `json:"quota_per_unit"`
+	LowBalance      float64  `json:"low_balance"`
+	BlockEmpty      bool     `json:"block_empty"`
+	IntervalSeconds int      `json:"interval_seconds"`
 }
 
 func (a *App) saveAccount(c *gin.Context) {
@@ -391,6 +394,7 @@ func (a *App) saveAccount(c *gin.Context) {
 		account.LoginExtra = ""
 	}
 	if account.QuotaPerUnit != input.QuotaPerUnit || account.Currency != input.Currency {
+		account.resetCNYCollection()
 		account.Balance = nil
 		account.Used = nil
 		account.TodayUsed = nil
@@ -403,6 +407,27 @@ func (a *App) saveAccount(c *gin.Context) {
 	account.AuthMode, account.Username, account.UserID = input.AuthMode, input.Username, input.UserID
 	account.Currency, account.QuotaPerUnit, account.LowBalance = input.Currency, input.QuotaPerUnit, input.LowBalance
 	account.BlockEmpty, account.IntervalSeconds = input.BlockEmpty, input.IntervalSeconds
+	if input.CNYMode != nil {
+		account.CNYMode, account.PaymentCurrency = *input.CNYMode, input.PaymentCurrency
+		switch account.CNYMode {
+		case "manual":
+			account.CNYRate, account.CNYStale = input.CNYRate, false
+		case "auto":
+			if original.CNYMode != "auto" {
+				account.CNYRate, account.CNYStale = nil, false
+			}
+		case "":
+			account.CNYQuote = CNYQuote{}
+			account.PaymentCurrency = ""
+		}
+	}
+	if original.CNYMode == "auto" && account.CNYMode != "auto" {
+		account.Warnings = strings.TrimSuffix(strings.TrimSuffix(account.Warnings, cnyCollectionWarning), "；")
+	}
+	if !account.validCNYConfig() {
+		fail(c, 400, "请核对余额单位和人民币成本比例，自动获取需确认使用人民币支付")
+		return
+	}
 	if input.UseProxy != nil {
 		account.UseProxy = *input.UseProxy
 	}
@@ -446,6 +471,11 @@ func (a *App) saveAccount(c *gin.Context) {
 		omit := []string{"id", "created_at", "collection_failure_at", "collection_alert_id"}
 		if sourceChanged || original.UserID != account.UserID || input.Token != "" || input.Password != "" {
 			account.Rates = jsonString(rateSnapshot{RemovedGroups: map[string]bool{}})
+			if sourceChanged || original.UserID != account.UserID {
+				account.resetCNYCollection()
+			} else if account.CNYMode == "auto" {
+				account.CNYRate, account.CNYStale = nil, false
+			}
 		} else {
 			omit = append(omit, "rates")
 		}
@@ -1035,11 +1065,12 @@ func (a *App) overview(c *gin.Context) {
 		return
 	}
 	var result struct {
-		Pending             int64
-		Requests            int64 `json:"requests"`
-		Errors              int64 `json:"errors"`
-		InputTokens         int64 `json:"input_tokens"`
-		OutputTokens        int64 `json:"output_tokens"`
+		Pending      int64
+		Requests     int64 `json:"requests"`
+		Errors       int64 `json:"errors"`
+		InputTokens  int64 `json:"input_tokens"`
+		OutputTokens int64 `json:"output_tokens"`
+		CNYTotals
 		CostMicros          int64 `json:"cost_micros"`
 		CostUnknownRequests int64 `json:"cost_unknown_requests"`
 		CostPartialRequests int64 `json:"cost_partial_requests"`
@@ -1050,22 +1081,23 @@ func (a *App) overview(c *gin.Context) {
 	if scope == "dashboard" {
 		start = usageDay(now).Unix()
 	}
-	err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests, COALESCE(SUM(cost_partial_requests), 0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros), 0) AS cost_partial_micros, (SELECT COUNT(*) FROM accounting_retries) AS pending").Scan(&result).Error
+	err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("COALESCE(SUM(requests), 0) AS requests, COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, " + cnySums + ", COALESCE(SUM(cost_micros), 0) AS cost_micros, COALESCE(SUM(cost_unknown_requests), 0) AS cost_unknown_requests, COALESCE(SUM(cost_partial_requests), 0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros), 0) AS cost_partial_micros, (SELECT COUNT(*) FROM accounting_retries) AS pending").Scan(&result).Error
 	if err != nil {
 		fail(c, 500, "读取统计失败")
 		return
 	}
 	series := []struct {
-		Hour                int64 `json:"hour"`
-		Requests            int64 `json:"requests"`
-		Errors              int64 `json:"errors"`
-		InputTokens         int64 `json:"input_tokens"`
-		OutputTokens        int64 `json:"output_tokens"`
+		Hour         int64 `json:"hour"`
+		Requests     int64 `json:"requests"`
+		Errors       int64 `json:"errors"`
+		InputTokens  int64 `json:"input_tokens"`
+		OutputTokens int64 `json:"output_tokens"`
+		CNYTotals
 		CostMicros          int64 `json:"cost_micros"`
 		CostUnknownRequests int64 `json:"cost_unknown_requests"`
 		CostPartialRequests int64 `json:"cost_partial_requests"`
 	}{}
-	if err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("hour, SUM(requests) AS requests, SUM(errors) AS errors, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests, SUM(cost_partial_requests) AS cost_partial_requests").Group("hour").Order("hour").Scan(&series).Error; err != nil {
+	if err := db.Model(&RequestHour{}).Where("hour >= ? AND hour <= ?", start, now.Unix()).Select("hour, SUM(requests) AS requests, SUM(errors) AS errors, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, " + cnySums + ", SUM(cost_micros) AS cost_micros, SUM(cost_unknown_requests) AS cost_unknown_requests, SUM(cost_partial_requests) AS cost_partial_requests").Group("hour").Order("hour").Scan(&series).Error; err != nil {
 		fail(c, 500, "读取请求趋势失败")
 		return
 	}
@@ -1073,7 +1105,7 @@ func (a *App) overview(c *gin.Context) {
 	accountSummaries := []AccountSummary{}
 	switch scope {
 	case "dashboard":
-		activity = append(activity, RequestDay{Date: usageDay(now).Format("2006-01-02"), Requests: result.Requests, Errors: result.Errors, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, CostMicros: result.CostMicros, CostUnknownRequests: result.CostUnknownRequests, CostPartialRequests: result.CostPartialRequests, CostPartialMicros: result.CostPartialMicros})
+		activity = append(activity, RequestDay{CNYTotals: result.CNYTotals, Date: usageDay(now).Format("2006-01-02"), Requests: result.Requests, Errors: result.Errors, InputTokens: result.InputTokens, OutputTokens: result.OutputTokens, CostMicros: result.CostMicros, CostUnknownRequests: result.CostUnknownRequests, CostPartialRequests: result.CostPartialRequests, CostPartialMicros: result.CostPartialMicros})
 		accountSummaries, err = a.accountSummary(c.Request.Context(), now, 0)
 	case "analytics":
 		activity, err = a.requestActivity(now)
@@ -1115,5 +1147,5 @@ func (a *App) overview(c *gin.Context) {
 	} else if accounting.Usage != nil {
 		accounting.Usage.Pending = 0
 	}
-	c.JSON(200, gin.H{"requests": result.Requests, "errors": result.Errors, "input_tokens": result.InputTokens, "output_tokens": result.OutputTokens, "cost_micros": result.CostMicros, "cost_unknown_requests": result.CostUnknownRequests, "cost_partial_requests": result.CostPartialRequests, "cost_partial_micros": result.CostPartialMicros, "series": series, "activity": activity, "account_summaries": accountSummaries, "accounting": accounting})
+	c.JSON(200, gin.H{"requests": result.Requests, "errors": result.Errors, "input_tokens": result.InputTokens, "output_tokens": result.OutputTokens, "cny_micros": result.CNYMicros, "cny_known": result.CNYKnown, "cny_partial": result.CNYPartial, "cost_micros": result.CostMicros, "cost_unknown_requests": result.CostUnknownRequests, "cost_partial_requests": result.CostPartialRequests, "cost_partial_micros": result.CostPartialMicros, "series": series, "activity": activity, "account_summaries": accountSummaries, "accounting": accounting})
 }

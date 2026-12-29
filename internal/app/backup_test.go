@@ -10,7 +10,7 @@ import (
 
 func TestEncryptedBackupRestoresCredentialsAndRefusesOverwrite(t *testing.T) {
 	a := testApp(t)
-	account := Account{Name: "backup-account", Kind: "sub2api", Token: a.seal("saved-upstream-token")}
+	account := Account{Name: "backup-account", Currency: "USD", CNYMode: "auto", PaymentCurrency: "CNY", CNYQuote: CNYQuote{CNYRate: floatPointer(1.5), TodayCNY: floatPointer(3), CNYStale: true}, Kind: "sub2api", Token: a.seal("saved-upstream-token")}
 	if err := a.DB.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,9 @@ func TestEncryptedBackupRestoresCredentialsAndRefusesOverwrite(t *testing.T) {
 	var stored Account
 	if err := restored.DB.First(&stored, account.ID).Error; err != nil {
 		t.Fatal(err)
+	}
+	if stored.CNYMode != "auto" || stored.PaymentCurrency != "CNY" || !stored.CNYStale || stored.CNYRate == nil || *stored.CNYRate != 1.5 || stored.TodayCNY == nil || *stored.TodayCNY != 3 {
+		t.Fatal("backup lost CNY settings or snapshot")
 	}
 	if secret, err := restored.unseal(stored.Token); err != nil || secret != "saved-upstream-token" {
 		t.Fatal("credential round trip failed")

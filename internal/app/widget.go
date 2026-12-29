@@ -44,6 +44,10 @@ func (a *App) revokeWidgetCredential(c *gin.Context) {
 }
 
 type widgetAccount struct {
+	BalanceCNY       *float64   `json:"balance_cny" gorm:"-"`
+	TodayCNY         *float64   `json:"today_cny"`
+	CNYRate          *float64   `json:"-"`
+	CNYStale         bool       `json:"cny_stale"`
 	ID               uint       `json:"id"`
 	Name             string     `json:"name"`
 	Currency         string     `json:"currency"`
@@ -61,12 +65,14 @@ type widgetAccount struct {
 }
 
 type widgetRank struct {
+	CNYTotals
 	Name     string `json:"name"`
 	Requests int64  `json:"requests"`
 	Tokens   int64  `json:"tokens"`
 }
 
 type widgetTrend struct {
+	CNYTotals
 	Date                string `json:"date"`
 	Available           bool   `json:"available"`
 	Requests            int64  `json:"requests"`
@@ -79,6 +85,7 @@ type widgetTrend struct {
 }
 
 type widgetPeriod struct {
+	CNYTotals
 	Insights                 *advancedReport `json:"insights" gorm:"-"`
 	Days                     int             `json:"days"`
 	RetentionDays            int             `json:"retention_days"`
@@ -102,6 +109,8 @@ type widgetPeriod struct {
 	Trend                    []widgetTrend   `json:"trend" gorm:"-"`
 	Models                   []widgetRank    `json:"models" gorm:"-"`
 	Channels                 []widgetRank    `json:"channels" gorm:"-"`
+	CNYModels                []widgetRank    `json:"cny_models,omitempty" gorm:"-"`
+	CNYChannels              []widgetRank    `json:"cny_channels,omitempty" gorm:"-"`
 }
 
 type widgetQuality struct {
@@ -146,7 +155,7 @@ func (a *App) widgetOverview(c *gin.Context) {
 	day := RequestDay{Date: today}
 	var period widgetPeriod
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&Account{}).Select("id", "name", "currency", "balance", "today_used", "today_date", "today_collected_at", "interval_seconds", "status", "enabled", "checked_at", "warnings").Order("id").Scan(&accounts).Error; err != nil {
+		if err := tx.Model(&Account{}).Select("id", "name", "currency", "balance", "cny_rate", "cny_stale", "today_cny", "today_used", "today_date", "today_collected_at", "interval_seconds", "status", "enabled", "checked_at", "warnings").Order("id").Scan(&accounts).Error; err != nil {
 			return err
 		}
 		if err := tx.First(&day, "date = ?", today).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -164,14 +173,14 @@ func (a *App) widgetOverview(c *gin.Context) {
 				COALESCE(SUM(cache_sample_requests),0) AS cache_sample_requests, COALESCE(SUM(cache_sample_input_tokens),0) AS cache_sample_input_tokens,
 				COALESCE(SUM(cache_sample_read_tokens),0) AS cache_sample_read_tokens, COALESCE(SUM(cache_hit_requests),0) AS cache_hit_requests,
 				COALESCE(SUM(cache_write_sample_requests),0) AS cache_write_sample_requests,
-				COALESCE(SUM(cost_micros),0) AS cost_micros, COALESCE(SUM(cost_unknown_requests),0) AS cost_unknown_requests,
+				` + cnySums + `, COALESCE(SUM(cost_micros),0) AS cost_micros, COALESCE(SUM(cost_unknown_requests),0) AS cost_unknown_requests,
 				COALESCE(SUM(cost_partial_requests),0) AS cost_partial_requests, COALESCE(SUM(cost_partial_micros),0) AS cost_partial_micros`).Scan(&period).Error; err != nil {
 			return err
 		}
 		period.Days, period.RetentionDays = days, setting.RequestSummaryRetentionDays
 		storedTrend := []widgetTrend{}
 		if err := tx.Model(&RequestDay{}).Where("date >= ? AND date <= ?", start.Format("2006-01-02"), today).
-			Select("date, requests, errors, input_tokens, output_tokens, cost_micros, cost_unknown_requests, cost_partial_requests").Order("date").Scan(&storedTrend).Error; err != nil {
+			Select("date, requests, errors, input_tokens, output_tokens, cny_micros, cny_known, cny_partial, cost_micros, cost_unknown_requests, cost_partial_requests").Order("date").Scan(&storedTrend).Error; err != nil {
 			return err
 		}
 		trendByDate := make(map[string]widgetTrend, len(storedTrend))
@@ -199,33 +208,36 @@ func (a *App) widgetOverview(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		ranking := tx.Model(&RequestHour{}).Where("hour >= ? AND hour < ?", start.Unix(), todayStart.AddDate(0, 0, 1).Unix())
-		if err := ranking.Select("COALESCE(NULLIF(model,''),'未指定模型') AS name, SUM(requests) AS requests, SUM(input_tokens + output_tokens) AS tokens").
-			Group("model").Order("tokens DESC, requests DESC, name ASC").Limit(5).Scan(&period.Models).Error; err != nil {
+		loadRanks := func(group, name string, tokenRows, cnyRows *[]widgetRank) error {
+			query := tx.Model(&RequestHour{}).Where("hour >= ? AND hour < ?", start.Unix(), todayStart.AddDate(0, 0, 1).Unix()).
+				Select(name + " AS name, SUM(requests) AS requests, SUM(input_tokens + output_tokens) AS tokens, " + cnySums).
+				Group(group).Limit(5).Session(&gorm.Session{})
+			if err := query.Order("tokens DESC, requests DESC, name ASC").Scan(tokenRows).Error; err != nil || period.CNYKnown == 0 {
+				return err
+			}
+			return query.Having("SUM(cny_known) > 0").Order("cny_micros DESC, requests DESC, name ASC").Scan(cnyRows).Error
+		}
+		if err := loadRanks("model", "COALESCE(NULLIF(model,''),'未指定模型')", &period.Models, &period.CNYModels); err != nil {
 			return err
 		}
-		if err := tx.Model(&RequestHour{}).Where("hour >= ? AND hour < ?", start.Unix(), todayStart.AddDate(0, 0, 1).Unix()).
-			Select("COALESCE(NULLIF(MAX(channel_name),''),'未选择渠道') AS name, SUM(requests) AS requests, SUM(input_tokens + output_tokens) AS tokens").
-			Group("channel_id").Order("tokens DESC, requests DESC, name ASC").Limit(5).Scan(&period.Channels).Error; err != nil {
-			return err
-		}
-		return nil
+		return loadRanks("channel_id", "COALESCE(NULLIF(MAX(channel_name),''),'未选择渠道')", &period.Channels, &period.CNYChannels)
 	})
 	if err != nil {
 		fail(c, 500, "读取小部件统计失败")
 		return
 	}
 	for i := range accounts {
+		accounts[i].BalanceCNY = convertedCNY(accounts[i].Balance, accounts[i].CNYRate)
 		accounts[i].HasWarning = strings.TrimSpace(accounts[i].Warnings) != ""
 		// 只返回固定分类，不把可能包含上游响应或凭据的原始错误下发小部件。
 		accounts[i].CollectionNotes = []string{}
-		for _, field := range []string{"今日消费", "累计消费", "倍率", "订阅", "公告"} {
+		for _, field := range []string{"今日消费", "累计消费", "倍率", "订阅", "公告", "人民币成本比例"} {
 			if strings.Contains(accounts[i].Warnings, field) {
 				accounts[i].CollectionNotes = append(accounts[i].CollectionNotes, field+"采集提醒")
 			}
 		}
 		if accounts[i].TodayDate != today {
-			accounts[i].TodayUsed = nil
+			accounts[i].TodayUsed, accounts[i].TodayCNY = nil, nil
 			accounts[i].TodayCollectedAt = nil
 		}
 	}

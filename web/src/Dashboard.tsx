@@ -1,7 +1,8 @@
+import { cnySubtotal } from "./cny";
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { ArrowRight, CircleCheck, Coins, Receipt, TriangleAlert, Wallet } from "lucide-react";
 import { channelEnabled, type Data } from "./api";
-import { Stat, compact, financialAmount, money } from "./WorkspaceStats";
+import { accountEstimate, Stat, compact, financialAmount, money } from "./WorkspaceStats";
 import RequestTrend from "./RequestTrend";
 import { RequestPreview } from "./RequestHistory";
 import { analysisSelection } from "./analysisPeriod";
@@ -24,9 +25,9 @@ export default function Dashboard({data,navigate,dialog,addAccount}:{data:Data;n
       <a className="text-button" href="#analytics/summary">查看完整统计 →</a>
     </div></div>
     <div className="stats-grid dashboard-stats">
-      <Stat label="上游账户余额" tone={summary?.balance != null && summary.balance < 0 ? "danger" : "balance"} icon={<Wallet size={18}/>} value={financialAmount(summary?.balance??null,summary?.currency||"")} note={`当前采集快照 · 已采集 ${summary?.balance_accounts??0}/${summary?.accounts??0}`} />
-      <Stat label="今日上游实际消费" tone="cost" icon={<Receipt size={18}/>} value={financialAmount(summary?.today_used??null,summary?.currency||"")} note={`已采集 ${summary?.today_accounts??0}/${summary?.accounts??0} · ${summary?.today_collected_at ? new Date(summary.today_collected_at).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Asia/Shanghai"})+" 采集（非实时）" : "等待成功采集"}`} />
-      <Stat label="今日网关费用估算" tone="cost" icon={<Coins size={18}/>} value={totals.requests>0 && totals.cost_unknown_requests>=totals.requests ? "—" : `$${money(totals.cost_micros/1e6)}`} note={costCoverageText(totals.cost_unknown_requests, totals.cost_partial_requests)} />
+      <Stat label="上游账户余额" estimate={accountEstimate(summary, "balance")} tone={summary?.balance != null && summary.balance < 0 ? "danger" : "balance"} icon={<Wallet size={18}/>} value={financialAmount(summary?.balance??null,summary?.currency||"")} note={`当前采集快照 · 已采集 ${summary?.balance_accounts??0}/${summary?.accounts??0}`} />
+      <Stat label="今日上游实际消费" estimate={accountEstimate(summary, "today")} tone="cost" icon={<Receipt size={18}/>} value={financialAmount(summary?.today_used??null,summary?.currency||"")} note={`已采集 ${summary?.today_accounts??0}/${summary?.accounts??0} · ${summary?.today_collected_at ? new Date(summary.today_collected_at).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false,timeZone:"Asia/Shanghai"})+" 采集（非实时）" : "等待成功采集"}`} />
+      <Stat label="今日网关费用估算" tone="cost" icon={<Coins size={18}/>} value={totals.requests>0 && totals.cost_unknown_requests>=totals.requests ? "—" : `$${money(totals.cost_micros/1e6)}`} estimate={cnySubtotal(totals, totals.requests)} note={costCoverageText(totals.cost_unknown_requests, totals.cost_partial_requests)} />
     </div>
     {!data.accounts.length && !data.channels.length && <section className="panel dashboard-onboarding"><h2>开始接入 LedgerGate</h2><p>接入上游账户或直连渠道，再配置模型路由和网关密钥。</p><div className="inline-actions"><button className="primary" onClick={addAccount}>接入上游账户</button><button className="secondary" onClick={()=>navigate("channels")}>配置直连渠道</button><button className="secondary" onClick={()=>navigate("keys")}>客户端接入说明</button></div></section>}
     <div className="dashboard-middle">

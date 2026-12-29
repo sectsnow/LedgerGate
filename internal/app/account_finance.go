@@ -10,6 +10,10 @@ import (
 )
 
 type financeAccount struct {
+	ActualCNY        *float64 `json:"actual_cny"`
+	CNYDays          int      `json:"cny_days"`
+	CNYKnown         int64    `json:"cny_known"`
+	CNYMicros        int64    `json:"cny_micros"`
 	AccountID        uint     `json:"account_id"`
 	Name             string   `json:"name"`
 	Currency         string   `json:"currency"`
@@ -72,13 +76,13 @@ func (a *App) accountFinance(c *gin.Context) {
 		return
 	}
 	var costs []struct {
-		AccountID                        uint
-		Currency                         string
-		Attempts, KnownCosts, CostMicros int64
-		FirstHour                        int64
+		AccountID                                             uint
+		Currency                                              string
+		Attempts, KnownCosts, CostMicros, CNYMicros, CNYKnown int64
+		FirstHour                                             int64
 	}
 	if err := db.Model(&RequestAttemptHour{}).Where("account_id <> 0 AND hour >= ? AND hour < ?", start.Unix(), today.Unix()).
-		Select("account_id, currency, SUM(attempts) AS attempts, SUM(known_costs) AS known_costs, SUM(cost_micros) AS cost_micros, MIN(hour) AS first_hour").
+		Select("account_id, currency, SUM(attempts) AS attempts, SUM(known_costs) AS known_costs, SUM(cost_micros) AS cost_micros, SUM(cny_micros) AS cny_micros, SUM(cny_known) AS cny_known, MIN(hour) AS first_hour").
 		Group("account_id, currency").Scan(&costs).Error; err != nil {
 		fail(c, 500, "读取网关费用估算失败")
 		return
@@ -99,6 +103,10 @@ func (a *App) accountFinance(c *gin.Context) {
 		if snapshot.Date >= startDate {
 			row.Actual = sumKnown(row.Actual, *snapshot.TodayUsed)
 			row.ActualDays++
+			if snapshot.TodayCNY != nil {
+				row.ActualCNY = sumKnown(row.ActualCNY, *snapshot.TodayCNY)
+				row.CNYDays++
+			}
 		}
 		if snapshot.Date >= forecastStart {
 			forecastTotals[index] += *snapshot.TodayUsed
@@ -108,6 +116,7 @@ func (a *App) accountFinance(c *gin.Context) {
 	for _, cost := range costs {
 		if index, ok := indices[cost.AccountID]; ok && rows[index].Currency == cost.Currency {
 			rows[index].Attempts, rows[index].KnownCosts, rows[index].EstimatedMicros = cost.Attempts, cost.KnownCosts, cost.CostMicros
+			rows[index].CNYKnown, rows[index].CNYMicros = cost.CNYKnown, cost.CNYMicros
 			rows[index].FirstAttemptDate = usageDay(time.Unix(cost.FirstHour, 0)).Format("2006-01-02")
 		}
 	}

@@ -3,6 +3,9 @@ package app
 import "time"
 
 type Account struct {
+	CNYMode         string `json:"cny_mode" gorm:"not null;default:''"`
+	PaymentCurrency string `json:"payment_currency" gorm:"not null;default:''"`
+	CNYQuote
 	ID                  uint       `json:"id" gorm:"primaryKey"`
 	Name                string     `json:"name"`
 	Kind                string     `json:"kind"`
@@ -43,6 +46,7 @@ type Account struct {
 }
 
 type Snapshot struct {
+	CNYQuote
 	ID        uint      `json:"id" gorm:"primaryKey"`
 	AccountID uint      `json:"account_id" gorm:"index"`
 	Balance   *float64  `json:"balance"`
@@ -142,6 +146,8 @@ type Session struct {
 }
 
 type RequestLog struct {
+	CNYMicros          *int64             `json:"cny_micros,omitempty" gorm:"-"`
+	CNYPartial         bool               `json:"cny_partial,omitempty" gorm:"-"`
 	SummaryOnly        bool               `json:"summary_only,omitempty" gorm:"-"`
 	ID                 uint               `json:"id" gorm:"primaryKey"`
 	MetricsVersion     int                `json:"metrics_version" gorm:"not null;default:0"`
@@ -200,6 +206,7 @@ type RequestDetail struct {
 }
 
 type RequestDay struct {
+	CNYTotals
 	Date                     string `json:"date" gorm:"primaryKey;size:10"`
 	Requests                 int64  `json:"requests"`
 	Errors                   int64  `json:"errors"`
@@ -220,6 +227,7 @@ type RequestDay struct {
 }
 
 type RequestHour struct {
+	CNYTotals
 	Insights                 string `gorm:"not null;default:'{}'"`
 	Hour                     int64  `gorm:"primaryKey;autoIncrement:false"`
 	ChannelID                uint   `gorm:"primaryKey;autoIncrement:false"`

@@ -43,6 +43,8 @@ export default function WidgetSettings({ version, reading, onReading, prefs, cur
     <section className="preference-section" aria-labelledby="reading-settings-title">
       <h3 id="reading-settings-title">阅读方式</h3>
       <div className="preference-group">
+        <label className="preference-row"><span>优先显示人民币估算</span><input type="checkbox" checked={prefs.preferCNY} onChange={event => onPrefs({ preferCNY: event.target.checked })} /></label>
+        <p className="preference-note">影响面板和浮标。未折算时显示原金额，部分折算时仅合计已知金额。</p>
         <label className="preference-row"><span>内容密度</span><select value={reading.density} onChange={event => onReading({ ...reading, density: event.target.value as ReadingPrefs["density"] })}><option value="comfortable">舒适</option><option value="compact">紧凑</option></select></label>
         <label className="preference-row"><span>文字大小</span><select value={reading.textSize} onChange={event => onReading({ ...reading, textSize: event.target.value as ReadingPrefs["textSize"] })}><option value="standard">标准</option><option value="large">大字</option></select></label>
         <div className="preference-row"><span>总览分区</span><button type="button" className="secondary" aria-label="展开总览全部分区" onClick={() => onReading({ ...reading, collapsed: [] })}>全部展开</button></div>

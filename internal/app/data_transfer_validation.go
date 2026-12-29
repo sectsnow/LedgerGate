@@ -60,7 +60,7 @@ func (doc transferDocument) validate() error {
 			}
 		}
 		base, err := validURL(row.BaseURL)
-		if !addID(accountIDs, row.ID) || !transferName(row.Name, 100) || !slices.Contains([]string{"newapi", "sub2api"}, row.Kind) || !slices.Contains([]string{"token", "password"}, row.AuthMode) || err != nil || base != row.BaseURL || row.IntervalSeconds < 30 || row.IntervalSeconds > 86400 || row.QuotaPerUnit <= 0 || row.LowBalance < 0 || len(row.Currency) > 20 || len(row.Username) > 250 || len(row.UserID) > 100 {
+		if !row.validCNYConfig() || !addID(accountIDs, row.ID) || !transferName(row.Name, 100) || !slices.Contains([]string{"newapi", "sub2api"}, row.Kind) || !slices.Contains([]string{"token", "password"}, row.AuthMode) || err != nil || base != row.BaseURL || row.IntervalSeconds < 30 || row.IntervalSeconds > 86400 || row.QuotaPerUnit <= 0 || row.LowBalance < 0 || len(row.Currency) > 20 || len(row.Username) > 250 || len(row.UserID) > 100 {
 			return errors.New("账户配置无效，请检查名称、地址、认证方式和采集间隔")
 		}
 		for _, secret := range []string{row.Credentials.Token, row.Credentials.RefreshToken, row.Credentials.Password, row.Credentials.Cookie} {

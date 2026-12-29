@@ -8,6 +8,7 @@ import (
 )
 
 type qualityRow struct {
+	CNYTotals
 	ID                       string   `json:"id"`
 	Name                     string   `json:"name"`
 	Requests                 int64    `json:"requests"`
@@ -84,7 +85,7 @@ func (a *App) requestQuality(c *gin.Context) {
 	query := a.DB.WithContext(c.Request.Context()).Model(&RequestHour{}).
 		Where("hour >= ? AND hour < ?", start.Unix()/3600*3600, end.Unix()).
 		Select(id + " AS id, " + label + ` AS name, SUM(requests) AS requests,
-            SUM(successes) AS successes,
+            SUM(successes) AS successes, ` + cnySums + `,
             COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens,
 			COALESCE(SUM(cache_read_tokens),0) AS cache_read_tokens, COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens, COALESCE(SUM(cache_write1h_tokens),0) AS cache_write1h_tokens,
 			COALESCE(SUM(cache_sample_requests),0) AS cache_sample_requests, COALESCE(SUM(cache_sample_input_tokens),0) AS cache_sample_input_tokens, COALESCE(SUM(cache_sample_read_tokens),0) AS cache_sample_read_tokens,

@@ -281,6 +281,8 @@ func (timing requestTimings) apply(log *RequestLog) {
 }
 
 type requestRate struct {
+	CNYRate    *float64
+	CNYStale   bool
 	Multiplier *float64
 	Group      string
 	GroupID    string
@@ -300,12 +302,13 @@ func (a *App) recordRequestRoute(log *RequestLog, route Route, channel Channel, 
 	account := channel.Account
 	if account == nil {
 		account = &Account{}
-		if a.DB.Select("name", "rates", "status", "warnings", "currency").First(account, *channel.AccountID).Error != nil {
+		if a.DB.Select("name", "rates", "status", "warnings", "currency", "cny_rate", "cny_stale").First(account, *channel.AccountID).Error != nil {
 			return result
 		}
 	}
 	log.AccountName = account.Name
 	result.Currency = account.Currency
+	result.CNYRate, result.CNYStale = account.CNYRate, account.CNYStale
 	result.Stale = channel.CustomMultiplier == nil && (account.Status == "error" || strings.Contains(account.Warnings, "倍率采集失败"))
 	rate, exists := readRateSnapshot(account.Rates).Channels[channel.ID]
 	if exists && rate.Identity == channelRateIdentity(channel) {

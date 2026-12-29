@@ -21,7 +21,7 @@ const transferTestPassword = "transfer-password-123"
 func transferFixture(t *testing.T) (*App, string) {
 	t.Helper()
 	a := testApp(t)
-	account := Account{ID: 101, Name: "source-account", Kind: "sub2api", BaseURL: "https://upstream.invalid", Enabled: true, AuthMode: "token", Username: "account", UserID: "71", Currency: "USD", QuotaPerUnit: 500000, IntervalSeconds: 300, Token: a.seal("access-secret"), RefreshToken: a.seal("refresh-secret"), Password: a.seal("account-password"), Cookie: a.seal("session=cookie-secret"), LoginExtra: a.seal(`{"tenant":"private"}`), Revision: 1}
+	account := Account{ID: 101, Name: "source-account", CNYMode: "manual", CNYQuote: CNYQuote{CNYRate: floatPointer(1.5), TodayCNY: floatPointer(4)}, Kind: "sub2api", BaseURL: "https://upstream.invalid", Enabled: true, AuthMode: "token", Username: "account", UserID: "71", Currency: "USD", QuotaPerUnit: 500000, IntervalSeconds: 300, Token: a.seal("access-secret"), RefreshToken: a.seal("refresh-secret"), Password: a.seal("account-password"), Cookie: a.seal("session=cookie-secret"), LoginExtra: a.seal(`{"tenant":"private"}`), Revision: 1}
 	if err := a.DB.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +177,9 @@ func TestDataTransferCrossInstanceRoundTripPreviewAndDuplicateSkip(t *testing.T)
 	var account Account
 	if err := target.DB.Where("name=?", "source-account").First(&account).Error; err != nil || account.ID == 101 || account.Enabled {
 		t.Fatal("account ID was not remapped or was enabled", err)
+	}
+	if account.CNYMode != "manual" || account.CNYRate == nil || *account.CNYRate != 1.5 || account.TodayCNY != nil {
+		t.Fatal("configuration must carry only the manual rate")
 	}
 	for cipher, want := range map[string]string{account.Token: "access-secret", account.RefreshToken: "refresh-secret", account.Password: "account-password", account.Cookie: "session=cookie-secret", account.LoginExtra: `{"tenant":"private"}`} {
 		if got, err := target.unseal(cipher); err != nil || got != want {

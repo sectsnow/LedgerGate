@@ -1,3 +1,4 @@
+import { requestYuan, yuan } from "./cny.ts";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Archive, Database, DatabaseZap, Download, FileText, Gauge, Inbox, Info, RefreshCw, RotateCcw, ShieldAlert, Timer, Zap } from "lucide-react";
@@ -85,7 +86,7 @@ function Detail({ id, summaryOnly = false, dialog: Dialog, close }: { id: number
             </Badge> : <span>{attemptStatusLabel(attempt.status, attempt.upstream_status)}</span>}
             {attempt.status > 0 && <span>{seconds(attempt.duration_ms)}</span>}
           </div>
-          {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : <span className="financial-number">${(attempt.cost_micros/1e6).toFixed(6)}</span>}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
+          {row.metrics_version >= 3 && attempt.status > 0 && <small>费用估算 {attempt.cost_micros == null ? "未知" : <span className="financial-number">${(attempt.cost_micros/1e6).toFixed(6)}{requestYuan(attempt)}</span>}{attempt.cny_rate != null && ` · 1 站内美元 ≈ ${yuan(attempt.cny_rate)}${attempt.cny_stale ? "（旧比例）" : ""}`}{attempt.first_token_ms != null && ` · 首字 ${seconds(attempt.first_token_ms)}`}</small>}
           {attempt.upstream_request_id && <div className="request-detail-id field-hint"><span>上游请求 ID：<code>{attempt.upstream_request_id}</code></span><CopyButton text={attempt.upstream_request_id} label={`复制第 ${index + 1} 次上游请求 ID`} /></div>}
           {attempt.error && <p className="form-error">{attempt.error}</p>}
           {attempt.upstream_error_code && <small>上游错误码 {attempt.upstream_error_code}</small>}
@@ -199,7 +200,7 @@ function RequestList({ rows, channels, dialog, summaryOnly, loading }: { rows: R
               <div className="request-table-cell-content">
                 <div className="request-cost-line">
                   <div className="request-cost-value">
-                    <span>{pending ? "等待核算" : row.cost_status === "unknown" ? "未知" : <span className="financial-number">${(row.cost_micros / 1e6).toFixed(6)}</span>}</span>
+                    <span>{pending ? "等待核算" : row.cost_status === "unknown" ? "未知" : <><span className="financial-number">${(row.cost_micros / 1e6).toFixed(6)}</span>{row.cny_micros != null && <small className="table-sub">{requestYuan(row)}</small>}</>}</span>
                   </div>
                   <MetricInfoButton row={row} kind="cost" tooltipId={hoverDetailId} active={hoverDetail?.anchor.id === `request-cost-${row.id}`} onShow={anchor => setHoverDetail({ row, kind: "cost", anchor })} onHide={anchor => setHoverDetail(current => current?.anchor === anchor ? null : current)} onClick={() => setMetricDetail({ row, kind: "cost" })} />
                 </div>
@@ -325,7 +326,7 @@ export function RequestPreview({rows,dialog:Dialog}:{rows:RequestLog[];dialog:Di
         <td><RequestStatusBadge row={row} /></td>
         <td>{usage.total == null ? usage.missing : count(usage.total)}</td>
         <td>{(row.duration_ms/1000).toFixed(2)} 秒</td>
-        <td className="amount-column">{costKnown ? <><span className="financial-number">${(row.cost_micros/1e6).toFixed(6)}</span>{row.cost_status === "partial" && "（部分）"}</> : active(row) ? "等待核算" : "未知"}</td>
+        <td className="amount-column">{costKnown ? <><span className="financial-number">${(row.cost_micros/1e6).toFixed(6)}</span>{row.cny_micros != null && <small className="table-sub">{requestYuan(row)}</small>}{row.cost_status === "partial" && "（部分）"}</> : active(row) ? "等待核算" : "未知"}</td>
         <td><button className="text-button" aria-label={`查看请求 ${row.request_id}`} onClick={()=>setSelected(row.id)}>查看</button></td>
       </tr>;
     })}

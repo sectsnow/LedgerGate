@@ -11,9 +11,9 @@ const fullTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", h
 
 export type RequestRecordDateRange = { start: string; end: string; rolling24h?: true };
 
-export function requestRecordDistributionRows(items: RequestRecordDistribution[], metric: "tokens" | "cost") {
-  const value = (item: RequestRecordDistribution) => metric === "tokens" ? item.tokens : item.cost_micros;
-  return [...items].sort((left, right) => value(right) - value(left)).slice(0, 5);
+export function requestRecordDistributionRows(items: RequestRecordDistribution[], metric: "tokens" | "cost" | "cny") {
+  const value = (item: RequestRecordDistribution) => metric === "tokens" ? item.tokens : metric === "cny" ? item.cny_micros ?? 0 : item.cost_micros;
+  return items.filter(item => metric !== "cny" || item.cny_known).sort((left, right) => value(right) - value(left)).slice(0, 5);
 }
 
 export function requestRecordInitialRange(_now: Date): RequestRecordDateRange {
@@ -60,6 +60,9 @@ export function requestRecordTrendPoints(stats: RequestRecordStats): RequestTren
       errors: point?.errors ?? 0,
       input_tokens: point?.input_tokens ?? 0,
       output_tokens: point?.output_tokens ?? 0,
+      cny_micros: point?.cny_micros ?? 0,
+      cny_known: point?.cny_known ?? 0,
+      cny_partial: point?.cny_partial ?? 0,
       cost_micros: point?.cost_micros ?? 0,
       cost_unknown_requests: point?.cost_unknown_requests ?? 0,
       cost_partial_requests: point?.cost_partial_requests ?? 0,

@@ -1,3 +1,5 @@
+import { yuan } from "./cny";
+import type { AccountSummary } from "./api";
 import type React from "react";
 import type {DataTone} from "./themes";
 
@@ -19,12 +21,14 @@ export function Stat({
   label,
   value,
   note,
+  estimate,
   icon,
   tone = "traffic",
 }: {
   label: string;
   value: React.ReactNode;
   note: string;
+  estimate?: string;
   icon: React.ReactNode;
   tone?: DataTone;
 }) {
@@ -35,6 +39,7 @@ export function Stat({
         {icon}
       </div>
       <div className="stat-value">{value}</div>
+      {estimate && <div className="stat-note financial-number">{estimate}</div>}
       <div className="stat-note">{note}</div>
     </div>
   );
@@ -48,4 +53,11 @@ export function financialAmount(value: number | null, currency: string): string 
   return currency === "USD"
     ? `$${amount}`
     : `${amount} ${currency || "未设置单位"}`;
+}
+
+export function accountEstimate(summary: AccountSummary | undefined, field: "balance" | "today" | "used") {
+  const value = summary?.[`${field}_cny`];
+  if (!summary || value == null) return "";
+  const count = summary[`cny_${field}_accounts`];
+  return `约 ${yuan(value)} · 已折算 ${count}/${summary.accounts}${summary.cny_stale_accounts ? ` · ${summary.cny_stale_accounts} 个比例过期` : ""}`;
 }

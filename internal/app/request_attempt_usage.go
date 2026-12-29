@@ -10,6 +10,8 @@ import (
 )
 
 type RequestAttemptHour struct {
+	CNYMicros        int64  `gorm:"not null;default:0"`
+	CNYKnown         int64  `gorm:"not null;default:0"`
 	Hour             int64  `gorm:"primaryKey;autoIncrement:false"`
 	GroupID          uint   `gorm:"primaryKey;autoIncrement:false"`
 	ChannelID        uint   `gorm:"primaryKey;autoIncrement:false"`
@@ -34,13 +36,22 @@ func sumAttemptCosts(log *RequestLog, attempts []requestAttempt) {
 	if len(attempts) == 0 || attempts[0].groupID == 0 {
 		return
 	}
-	var known int
+	var known, converted int
+	var yuan int64
+	log.CNYMicros, log.CNYPartial = nil, false
 	log.CostMicros = 0
 	for _, attempt := range attempts {
 		if attempt.CostMicros != nil {
 			log.CostMicros += min(*attempt.CostMicros, math.MaxInt64-log.CostMicros)
 			known++
+			if attempt.CNYMicros != nil {
+				yuan += min(*attempt.CNYMicros, math.MaxInt64-yuan)
+				converted++
+			}
 		}
+	}
+	if converted > 0 {
+		log.CNYMicros, log.CNYPartial = &yuan, converted < len(attempts)
 	}
 	switch {
 	case known == 0:
@@ -54,7 +65,7 @@ func sumAttemptCosts(log *RequestLog, attempts []requestAttempt) {
 
 func recordAttemptUsage(tx *gorm.DB, attempts []requestAttempt) error {
 	keys := []clause.Column{{Name: "hour"}, {Name: "group_id"}, {Name: "channel_id"}, {Name: "upstream_model"}, {Name: "account_id"}, {Name: "currency"}}
-	columns := []string{"attempts", "successes", "cancelled", "first_token_ms", "first_token_count", "input_tokens", "output_tokens", "cache_input_tokens", "cache_read_tokens", "known_costs", "cost_micros"}
+	columns := []string{"attempts", "successes", "cancelled", "first_token_ms", "first_token_count", "input_tokens", "output_tokens", "cache_input_tokens", "cache_read_tokens", "known_costs", "cost_micros", "cny_micros", "cny_known"}
 	for _, attempt := range attempts {
 		if attempt.groupID == 0 {
 			continue
@@ -78,6 +89,9 @@ func recordAttemptUsage(tx *gorm.DB, attempts []requestAttempt) error {
 		}
 		if attempt.CostMicros != nil {
 			row.CostMicros, row.KnownCosts = *attempt.CostMicros, 1
+			if attempt.CNYMicros != nil {
+				row.CNYMicros, row.CNYKnown = *attempt.CNYMicros, 1
+			}
 		}
 		if err := incrementSummary(tx, &row, "request_attempt_hours", keys, columns); err != nil {
 			return err
@@ -87,6 +101,8 @@ func recordAttemptUsage(tx *gorm.DB, attempts []requestAttempt) error {
 }
 
 type attemptQualityRow struct {
+	CNYMicros           int64    `json:"cny_micros"`
+	CNYKnown            int64    `json:"cny_known"`
 	ChannelID           uint     `json:"channel_id"`
 	Name                string   `json:"name"`
 	UpstreamModel       string   `json:"upstream_model"`
@@ -134,7 +150,7 @@ func (a *App) requestAttemptQuality(c *gin.Context) {
 		SUM(attempts - successes - cancelled) AS failures, 1.0 * SUM(first_token_ms) / NULLIF(SUM(first_token_count), 0) AS average_first_token_ms,
 		SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
 		SUM(cache_input_tokens) AS cache_input_tokens, SUM(cache_read_tokens) AS cache_read_tokens,
-		SUM(known_costs) AS known_costs, SUM(cost_micros) AS cost_micros`).
+		SUM(cny_micros) AS cny_micros, SUM(cny_known) AS cny_known, SUM(known_costs) AS known_costs, SUM(cost_micros) AS cost_micros`).
 		Group("channel_id").Order("attempts DESC, channel_id, upstream_model").Scan(&rows).Error; err != nil {
 		fail(c, 500, "读取渠道尝试统计失败")
 		return
