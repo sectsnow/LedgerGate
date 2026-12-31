@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,16 +28,25 @@ type CollectionEvent struct {
 	CreatedAt time.Time `json:"created_at" gorm:"index"`
 }
 
+var errCollectionRestricted = errors.New("当前个人 Key 或站点未开放此项查询")
+
+// 仅对可选项区分权限限制，账户本身的认证失败仍按采集失败处理。
+func (a *App) optionalAccountData(ctx context.Context, account *Account, path string) (any, error) {
+	value, status, err := a.accountRequest(ctx, account, http.MethodGet, path, nil)
+	if account.Kind == brickCatKind && err != nil {
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed:
+			return nil, fmt.Errorf("%w（%v）", errCollectionRestricted, err)
+		}
+	}
+	return value, err
+}
+
 func collectionState(account Account) map[string]collectionResult {
 	rows := map[string]collectionResult{}
 	_ = json.Unmarshal([]byte(account.CollectionState), &rows)
 	if rows == nil {
 		rows = map[string]collectionResult{}
-	}
-	if account.Kind == brickCatKind {
-		for _, kind := range []string{"today", "subscriptions", "announcements", "prices"} {
-			rows[kind] = collectionResult{Status: "unsupported", Message: "积木猫个人 Key 未接入此项采集"}
-		}
 	}
 	return rows
 }
@@ -67,7 +80,7 @@ func (a *App) accountCollection(c *gin.Context) {
 			rows[kind] = collectionResult{Status: "unknown", Message: "尚无分项采集记录"}
 		}
 	}
-	if account.Kind != "sub2api" {
+	if account.Kind == "newapi" {
 		rows["subscriptions"] = collectionResult{Status: "unsupported", Message: "此类型账户未接入订阅采集"}
 	}
 	c.Header("Cache-Control", "no-store")

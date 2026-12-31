@@ -12,9 +12,15 @@ import (
 )
 
 func TestRateCollectionRefreshesOnlyAffectedAutomaticPrices(t *testing.T) {
+	for _, kind := range []string{"sub2api", brickCatKind} {
+		t.Run(kind, func(t *testing.T) { testRateCollectionRefreshesPrices(t, kind) })
+	}
+}
+
+func testRateCollectionRefreshesPrices(t *testing.T, kind string) {
 	a := testApp(t)
 	var factor, groupID, priceCalls atomic.Int32
-	var failPrices atomic.Bool
+	var priceError atomic.Int32
 	factor.Store(20)
 	groupID.Store(7)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,8 +37,8 @@ func TestRateCollectionRefreshesOnlyAffectedAutomaticPrices(t *testing.T) {
 			fmt.Fprintf(w, `{"data":{"total":1,"items":[{"id":101,"key":"sk-sync-test","group_id":%d}]}}`, groupID.Load())
 		case "/api/v1/model-plaza":
 			priceCalls.Add(1)
-			if failPrices.Load() {
-				w.WriteHeader(503)
+			if code := priceError.Load(); code != 0 {
+				w.WriteHeader(int(code))
 				return
 			}
 			fmt.Fprint(w, `{"data":{"groups":[
@@ -44,7 +50,11 @@ func TestRateCollectionRefreshesOnlyAffectedAutomaticPrices(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	account := Account{Name: "changed", Kind: "sub2api", BaseURL: server.URL, AuthMode: "token", Token: a.seal("account-token"), Currency: "USD", IntervalSeconds: 300}
+	token := "account-token"
+	if kind == brickCatKind {
+		token = "uak_test_prices"
+	}
+	account := Account{Name: "changed", Kind: kind, BaseURL: server.URL, AuthMode: "token", Token: a.seal(token), Currency: "USD", IntervalSeconds: 300}
 	otherAccount := Account{Name: "unrelated", Kind: "sub2api", BaseURL: server.URL + "/other"}
 	for _, row := range []*Account{&account, &otherAccount} {
 		if err := a.DB.Create(row).Error; err != nil {
@@ -129,13 +139,26 @@ func TestRateCollectionRefreshesOnlyAffectedAutomaticPrices(t *testing.T) {
 		t.Fatal("unchanged rates caused unnecessary price fetching")
 	}
 	factor.Store(5)
-	failPrices.Store(true)
+	priceError.Store(503)
 	collect()
 	saved = read()
 	if *saved.Routes[0].Pricing.Input != 400000 || !saved.Routes[0].Pricing.Stale || !strings.Contains(saved.PriceSyncError, "倍率变化后价格同步失败") {
 		t.Fatal("failed refresh did not retain and mark the last price")
 	}
-	failPrices.Store(false)
+	if kind == brickCatKind {
+		priceError.Store(403)
+		collect()
+		collect()
+		var current Account
+		var events int64
+		if err := a.DB.First(&current, account.ID).Error; err != nil || collectionState(current)["prices"].Status != "restricted" || !read().Routes[0].Pricing.Stale {
+			t.Fatal("restricted price must preserve previous pricing as stale")
+		}
+		if err := a.DB.Model(&CollectionEvent{}).Where("kind = ? AND status = ?", "prices", "restricted").Count(&events).Error; err != nil || events != 1 {
+			t.Fatal("repeated permission failure flooded the price timeline")
+		}
+	}
+	priceError.Store(0)
 	collect()
 	saved = read()
 	if *saved.Routes[0].Pricing.Input != 100000 || saved.Routes[0].Pricing.Stale || saved.PriceSyncError != "" {

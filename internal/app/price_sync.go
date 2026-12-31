@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -152,16 +153,19 @@ func (a *App) syncAccountRatePrices(parent context.Context, account Account) (re
 		a.priceCollectionOutcome(account, "unchanged", "关联自动报价无需更新，或尚无可匹配报价", false)
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	catalog, fetchErr := a.fetchAccountPrices(ctx, account)
+	restricted := errors.Is(fetchErr, errCollectionRestricted)
 	defer func() {
 		status, message := "ok", "受影响路由报价已更新，仅影响后续请求"
 		if resultErr != nil {
 			status, message = "failed", "报价更新失败，保留旧报价，下次采集重试"
+		} else if restricted {
+			status, message = "restricted", fetchErr.Error()+"，保留上次报价"
 		}
-		a.priceCollectionOutcome(account, status, message, true)
+		a.priceCollectionOutcome(account, status, message, status != "restricted" || collectionState(account)["prices"].Status != status)
 	}()
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	catalog, fetchErr := a.fetchAccountPrices(ctx, account)
 	now := time.Now()
 	failed := 0
 	err := a.DB.WithContext(parent).Transaction(func(tx *gorm.DB) error {
@@ -236,7 +240,7 @@ func (a *App) syncAccountRatePrices(parent context.Context, account Account) (re
 		return err
 	}
 	a.invalidateGatewayConfig()
-	if failed > 0 {
+	if failed > 0 && !restricted {
 		return fmt.Errorf("%d 条路由同步失败，已保留并标注旧报价", failed)
 	}
 	return nil
@@ -296,7 +300,7 @@ func (a *App) syncPricesContext(parent context.Context) (result priceSyncResult,
 	upstream, accountErrors := map[uint]accountPrices{}, map[uint]error{}
 	for id := range usedAccounts {
 		account, exists := accounts[id]
-		if !exists || account.Kind == brickCatKind {
+		if !exists {
 			continue
 		}
 		if !a.claimAccount(id) {

@@ -341,7 +341,7 @@ func (a *App) fetchAccountAnnouncements(ctx context.Context, account *Account) (
 	seen := map[string]bool{}
 	for page := 1; page <= 100; page++ {
 		path := fmt.Sprintf("/api/v1/announcements?page=%d&page_size=100", page)
-		value, _, err := a.accountRequest(ctx, account, http.MethodGet, path, nil)
+		value, err := a.optionalAccountData(ctx, account, path)
 		if err != nil {
 			return "", err
 		}
@@ -389,7 +389,7 @@ func (a *App) listAnnouncements(c *gin.Context) {
 		return
 	}
 	accounts := []Account{}
-	query := a.DB.WithContext(c.Request.Context()).Select("id", "name", "kind", "announcements", "checked_at", "status", "warnings").Order("id")
+	query := a.DB.WithContext(c.Request.Context()).Select("id", "name", "kind", "announcements", "checked_at", "status", "warnings", "collection_state").Order("id")
 	if accountID != 0 {
 		query = query.Where("id = ?", accountID)
 	}
@@ -399,7 +399,11 @@ func (a *App) listAnnouncements(c *gin.Context) {
 	}
 	items, warnings := []announcement{}, []string{}
 	for _, account := range accounts {
+		restricted := account.Kind == brickCatKind && collectionState(account)["announcements"].Status == "restricted"
 		if account.Announcements == "" {
+			if restricted {
+				continue
+			}
 			warnings = append(warnings, account.Name+"：尚无公告快照，请采集账户后重试")
 			continue
 		}
@@ -408,7 +412,7 @@ func (a *App) listAnnouncements(c *gin.Context) {
 			warnings = append(warnings, account.Name+"：已保存的公告格式无法识别，请重新采集")
 			continue
 		}
-		if account.Status == "error" || strings.Contains(account.Warnings, "公告采集失败") || strings.Contains(account.Warnings, "/api/notice 采集失败") || strings.Contains(account.Warnings, "/api/v1/announcements 采集失败") {
+		if restricted || account.Status == "error" || strings.Contains(account.Warnings, "公告采集失败") || strings.Contains(account.Warnings, "/api/notice 采集失败") || strings.Contains(account.Warnings, "/api/v1/announcements 采集失败") {
 			warnings = append(warnings, account.Name+"：采集异常，显示上次可用公告")
 			for i := range announcements {
 				announcements[i].Stale = true

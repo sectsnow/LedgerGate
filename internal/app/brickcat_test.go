@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -85,6 +86,12 @@ func TestBrickCatCollectionAndImport(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, `{"code":0,"data":{"balance":12.5,"total_used":3}}`)
+		case "/api/v1/usage/dashboard/stats":
+			w.WriteHeader(403)
+		case "/api/v1/announcements":
+			w.WriteHeader(404)
+		case "/api/v1/subscriptions/progress":
+			w.WriteHeader(401)
 		case "/api/v1/groups/available":
 			fmt.Fprint(w, `{"data":[{"id":7,"name":"默认","rate_multiplier":0.5}]}`)
 		case "/api/v1/groups/rates":
@@ -175,8 +182,12 @@ func TestBrickCatCollectionAndImport(t *testing.T) {
 			t.Fatal("channel rate did not use group override")
 		}
 	}
-	if strings.Count(request("GET", "/api/accounts/1/collection", "", 200), `"status":"unsupported"`) != 4 {
-		t.Fatal("unsupported statistics should not trigger failure warnings")
+	parts := request("GET", "/api/accounts/1/collection", "", 200)
+	if strings.Count(parts, `"status":"restricted"`) != 3 || !strings.Contains(parts, `"status":"unchanged"`) || strings.Contains(parts, "unsupported") {
+		t.Fatal("restricted reads must not replace the cumulative fallback or price check")
+	}
+	if strings.Contains(request("GET", "/api/announcements", "", 200), "尚无公告快照") {
+		t.Fatal("unavailable announcements should not prompt repeated collection")
 	}
 	token := createGroup(t, h, cookie, channels[:1], "priority")
 	if w := call(h, "POST", "/v1/chat/completions", `{"model":"my-model","messages":[{"role":"user","content":"hello"}]}`, token); w.Code != 200 {
@@ -185,5 +196,73 @@ func TestBrickCatCollectionAndImport(t *testing.T) {
 	revoked.Store(true)
 	if result := request("POST", "/api/accounts/1/check", "", 200); !strings.Contains(result, `"status":"error"`) || !strings.Contains(result, "401") {
 		t.Fatal("revoked personal key did not fail collection")
+	}
+}
+
+func TestBrickCatOptionalCollection(t *testing.T) {
+	a := testApp(t)
+	var status atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer uak_test_readonly" {
+			t.Error("expected a personal key read")
+		}
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			fmt.Fprint(w, `{"data":{"balance":12.5}}`)
+		case "/api/v1/groups/available":
+			fmt.Fprint(w, `{"data":[]}`)
+		case "/api/v1/groups/rates":
+			fmt.Fprint(w, `{"data":null}`)
+		case "/api/v1/usage/dashboard/stats", "/api/v1/subscriptions/progress", "/api/v1/announcements":
+			if code := status.Load(); code == 0 {
+				fmt.Fprint(w, `{"data":{"total_cost":1,"today_cost":0}}`)
+				return
+			} else if code != 200 {
+				w.WriteHeader(int(code))
+				return
+			}
+			switch r.URL.Path {
+			case "/api/v1/usage/dashboard/stats":
+				fmt.Fprint(w, `{"data":{"total_actual_cost":4.25,"today_actual_cost":0,"total_cost":90,"today_cost":5}}`)
+			case "/api/v1/subscriptions/progress":
+				fmt.Fprint(w, `{"data":[{"id":42}]}`)
+			case "/api/v1/announcements":
+				fmt.Fprint(w, `{"data":{"total":1,"items":[{"id":7,"title":"测试公告"}]}}`)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	account := Account{Name: "积木猫", Kind: brickCatKind, BaseURL: server.URL, AuthMode: "token", Token: a.seal("uak_test_readonly"), IntervalSeconds: 300, CollectionState: `{"today":{"status":"unsupported"}}`}
+	if err := a.DB.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	check := func(code int32, want string) *Account {
+		t.Helper()
+		status.Store(code)
+		got, err := a.checkAccount(context.Background(), account.ID)
+		if err != nil || got.Status != "ok" || (got.Warnings != "") != (want == "failed") {
+			t.Fatalf("unexpected collection result for HTTP %d: %v", code, err)
+		}
+		parts := collectionState(*got)
+		for _, kind := range []string{"used", "today", "subscriptions", "announcements"} {
+			if parts[kind].Status != want || parts[kind].AttemptedAt == nil {
+				t.Fatalf("%s after HTTP %d: %+v", kind, code, parts[kind])
+			}
+		}
+		return got
+	}
+	if first := check(403, "restricted"); first.Used != nil || first.TodayUsed != nil || first.TodayCollectedAt != nil {
+		t.Fatal("restricted statistics must stay unknown")
+	}
+	got := check(200, "ok")
+	if got.Used == nil || *got.Used != 4.25 || got.TodayUsed == nil || *got.TodayUsed != 0 || got.TodayCollectedAt == nil || !strings.Contains(got.Announcements, "测试公告") || !strings.Contains(got.Subscriptions, `"id":42`) {
+		t.Fatal("missing actual usage, subscriptions or announcements")
+	}
+	for _, stale := range []*Account{check(503, "failed"), check(0, "failed"), check(403, "restricted")} {
+		if stale.TodayCollectedAt == nil || !stale.TodayCollectedAt.Equal(*got.TodayCollectedAt) || stale.Announcements != got.Announcements || stale.Subscriptions != got.Subscriptions || stale.Used == nil || *stale.Used != 4.25 {
+			t.Fatal("unsuccessful read must preserve previous data and collection time")
+		}
 	}
 }

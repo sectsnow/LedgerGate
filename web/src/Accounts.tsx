@@ -732,7 +732,10 @@ export function AccountDetail({
           ["rates", "倍率"],
           ["subscriptions", "订阅"],
           ["announcements", "公告"],
-        ].filter(([id]) => account.kind !== "aibrickcat" || id === "history" || id === "rates").map(([id, label]) => (
+        ].filter(([id]) => {
+          if (account.kind === "aibrickcat" && (id === "subscriptions" || id === "announcements")) return !!account[id];
+          return true;
+        }).map(([id, label]) => (
           <button
             key={id}
             aria-pressed={tab === id}

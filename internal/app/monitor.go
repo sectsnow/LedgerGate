@@ -254,9 +254,6 @@ func (a *App) loginAccount(ctx context.Context, account *Account) error {
 func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot, error) {
 	parts := collectionState(*account)
 	for _, kind := range []string{"balance", "used", "today", "rates", "subscriptions", "announcements"} {
-		if parts[kind].Status == "unsupported" && account.Kind == brickCatKind {
-			continue
-		}
 		updateCollection(parts, kind, "skipped", "等待账户余额接口成功后继续采集")
 	}
 	if account.CNYMode == "auto" {
@@ -304,29 +301,34 @@ func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot
 		updateCollection(parts, "used", "unknown", "接口未返回累计消费")
 	}
 	warnings := []string{}
-	if account.Kind == "sub2api" {
-		updateCollection(parts, "used", "failed", "累计消费接口访问失败或未返回数值")
-		updateCollection(parts, "today", "failed", "今日消费接口访问失败或未返回数值")
-		stats, _, err := a.accountRequest(ctx, account, http.MethodGet, "/api/v1/usage/dashboard/stats", nil)
-		if err != nil {
-			warnings = append(warnings, "累计消费采集失败，显示上次可用数据（"+err.Error()+"）")
-		} else if used, ok := number(obj(stats)["total_actual_cost"]); ok {
+	if account.usesV1API() {
+		stats, err := a.optionalAccountData(ctx, account, "/api/v1/usage/dashboard/stats")
+		missingCost := func(kind, message string) {
+			if errors.Is(err, errCollectionRestricted) {
+				updateCollection(parts, kind, "restricted", err.Error())
+				return
+			}
+			if err != nil {
+				message += "（" + err.Error() + "）"
+			}
+			updateCollection(parts, kind, "failed", message)
+			warnings = append(warnings, message)
+		}
+		if used, ok := number(obj(stats)["total_actual_cost"]); ok {
 			account.Used = &used
 			updateCollection(parts, "used", "ok", "累计实际消费采集成功")
-		} else {
-			warnings = append(warnings, "上游未返回累计实际消费，显示上次可用数据")
+		} else if account.Kind != brickCatKind || parts["used"].Status != "ok" {
+			missingCost("used", "未能获取累计实际消费，保留上次可用数据")
 		}
-		if err != nil {
-			warnings = append(warnings, "今日消费采集失败，显示当日上次可用数据")
-		} else if today, ok := number(obj(stats)["today_actual_cost"]); ok {
+		if today, ok := number(obj(stats)["today_actual_cost"]); ok {
 			account.TodayUsed = &today
 			collectedAt := time.Now()
 			account.TodayCollectedAt = &collectedAt
 			updateCollection(parts, "today", "ok", "今日实际消费采集成功")
 		} else {
-			warnings = append(warnings, "上游未返回今日实际消费，显示当日上次可用数据")
+			missingCost("today", "未能获取今日实际消费，保留当日上次可用数据")
 		}
-	} else if account.Kind != brickCatKind {
+	} else {
 		updateCollection(parts, "today", "failed", "今日消费接口访问失败或未返回数值")
 		updateCollection(parts, "subscriptions", "unsupported", "此类型账户未接入订阅采集")
 		path := fmt.Sprintf("/api/log/self/stat?type=0&token_name=&model_name=&start_timestamp=%d&end_timestamp=%d&group=", day.Unix(), now.Unix())
@@ -352,18 +354,23 @@ func (a *App) fetchAccount(ctx context.Context, account *Account) (*rateSnapshot
 		updateCollection(parts, "rates", "ok", "倍率采集成功")
 		collectedRates = &rates
 	}
-	if account.Kind != brickCatKind {
-		if announcements, err := a.fetchAccountAnnouncements(ctx, account); err != nil {
-			updateCollection(parts, "announcements", "failed", "公告接口访问失败，沿用上次数据")
-			warnings = append(warnings, "公告采集失败，显示上次可用数据（"+err.Error()+"）")
-		} else {
-			account.Announcements = announcements
-			updateCollection(parts, "announcements", "ok", "公告采集成功")
-		}
+	if announcements, err := a.fetchAccountAnnouncements(ctx, account); errors.Is(err, errCollectionRestricted) {
+		updateCollection(parts, "announcements", "restricted", err.Error())
+	} else if err != nil {
+		updateCollection(parts, "announcements", "failed", "公告接口访问失败，沿用上次数据")
+		warnings = append(warnings, "公告采集失败，显示上次可用数据（"+err.Error()+"）")
+	} else {
+		account.Announcements = announcements
+		updateCollection(parts, "announcements", "ok", "公告采集成功")
 	}
-	if account.Kind == "sub2api" {
-		value, _, err := a.accountRequest(ctx, account, http.MethodGet, "/api/v1/subscriptions/progress", nil)
-		if err != nil {
+	if account.usesV1API() {
+		value, err := a.optionalAccountData(ctx, account, "/api/v1/subscriptions/progress")
+		if err == nil && account.Kind == brickCatKind && array(value) == nil && array(obj(value)["items"]) == nil {
+			err = errors.New("订阅进度格式无效")
+		}
+		if errors.Is(err, errCollectionRestricted) {
+			updateCollection(parts, "subscriptions", "restricted", err.Error())
+		} else if err != nil {
 			updateCollection(parts, "subscriptions", "failed", "订阅接口访问失败，沿用上次数据")
 			warnings = append(warnings, "订阅采集失败，显示上次可用数据（"+err.Error()+"）")
 		} else {
@@ -552,7 +559,7 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 				return err
 			}
 		}
-		if account.Subscriptions != "" {
+		if account.Subscriptions != "" && (account.Kind != brickCatKind || collectionState(account)["subscriptions"].Status == "ok") {
 			if value, err := decodeJSON([]byte(account.Subscriptions)); err == nil {
 				var setting Setting
 				if err := tx.First(&setting, 1).Error; err != nil {
@@ -581,7 +588,7 @@ func (a *App) collectAccount(parent context.Context, id uint, scheduled bool) (*
 		clear(a.weights)
 		a.mu.Unlock()
 	}
-	if err == nil && collectedRates != nil && account.Kind != brickCatKind {
+	if err == nil && collectedRates != nil {
 		if syncErr := a.syncAccountRatePrices(parent, account); syncErr != nil {
 			slog.Warn("倍率变化后同步价格未完成，将在后续采集时重试", "account_id", id, "error", syncErr)
 		}

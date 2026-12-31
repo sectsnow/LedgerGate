@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -137,15 +136,15 @@ func scaledPricing(original *modelPricing, factor float64) *modelPricing {
 
 func (a *App) fetchAccountPrices(ctx context.Context, account Account) (accountPrices, error) {
 	path := "/api/pricing"
-	if account.Kind == "sub2api" {
+	if account.usesV1API() {
 		path = "/api/v1/model-plaza"
 	}
-	value, _, err := a.accountRequest(ctx, &account, http.MethodGet, path, nil)
+	value, err := a.optionalAccountData(ctx, &account, path)
 	if err != nil {
 		return nil, err
 	}
 	result := accountPrices{}
-	if account.Kind == "sub2api" {
+	if account.usesV1API() {
 		groups, ok := obj(value)["groups"].([]any)
 		if !ok {
 			return nil, errors.New("模型广场价格格式无效")
