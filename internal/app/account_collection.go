@@ -30,6 +30,11 @@ func collectionState(account Account) map[string]collectionResult {
 	if rows == nil {
 		rows = map[string]collectionResult{}
 	}
+	if account.Kind == brickCatKind {
+		for _, kind := range []string{"today", "subscriptions", "announcements", "prices"} {
+			rows[kind] = collectionResult{Status: "unsupported", Message: "积木猫个人 Key 未接入此项采集"}
+		}
+	}
 	return rows
 }
 func updateCollection(rows map[string]collectionResult, kind, status, message string) {

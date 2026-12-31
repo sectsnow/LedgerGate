@@ -23,6 +23,9 @@ type creationUpstream struct {
 	name           string
 	posts          int
 	created        int
+	details        int
+	createFields   object
+	hideList       bool
 	reject         bool
 	malformed      bool
 	revealFails    bool
@@ -41,7 +44,11 @@ func (f *creationUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		chatResponse(w)
 		return
 	}
-	if r.Header.Get("Authorization") != "Bearer access-0" {
+	credential := "access-0"
+	if f.kind == brickCatKind {
+		credential = "uak_test_create"
+	}
+	if r.Header.Get("Authorization") != "Bearer "+credential {
 		f.t.Error("wrong account credential")
 	}
 	f.mu.Lock()
@@ -65,9 +72,9 @@ func (f *creationUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.name == "" || len(f.name) > 50 || !utf8.ValidString(f.name) {
 			f.t.Error("invalid upstream key name")
 		}
-		if f.kind == "sub2api" {
-			if integer(payload["group_id"]) != 7 {
-				f.t.Error("wrong Sub2API group")
+		if f.kind != "newapi" {
+			if r.URL.Path != "/api/v1/keys" || len(payload) != 2 || payload["group_id"] != float64(7) {
+				f.t.Error("expected name and numeric group_id on the v1 create endpoint")
 			}
 		} else if payload["group"] != "pro" || payload["unlimited_quota"] != true || integer(payload["expired_time"]) != -1 {
 			f.t.Error("wrong NewAPI group or quota configuration")
@@ -86,7 +93,14 @@ func (f *creationUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"success":true,"message":""}`)
 			return
 		}
-		fmt.Fprintf(w, `{"data":{"id":101,"name":%q,"status":"active","group_id":7,"key":"sk-created-secret"}}`, f.name)
+		data := object{"id": 101, "name": f.name, "status": "active", "group_id": 7, "key": "sk-created-secret"}
+		if f.kind == brickCatKind {
+			data["key_masked"] = "sk-cre****cret"
+		}
+		for field, value := range f.createFields {
+			data[field] = value
+		}
+		fmt.Fprint(w, jsonString(object{"code": 0, "data": data}))
 		return
 	}
 	switch r.URL.Path {
@@ -97,12 +111,17 @@ func (f *creationUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/user/self/groups":
 		fmt.Fprint(w, `{"data":{"pro":{"ratio":0.2,"base_ratio":0.3},"spare":{"ratio":0.4}}}`)
 	case "/api/v1/keys", "/api/token/":
-		if f.created == 0 {
+		if f.created == 0 || f.hideList {
 			fmt.Fprint(w, `{"data":{"total":0,"items":[]}}`)
 			return
 		}
 		fmt.Fprintf(w, `{"data":{"total":1,"items":[{"id":101,"name":%q}]}}`, f.name)
 	case "/api/v1/keys/101":
+		f.details++
+		if f.kind == brickCatKind {
+			fmt.Fprintf(w, `{"data":{"id":101,"name":%q,"status":"active","group_id":7,"key_masked":"sk-cre****cret","can_copy":false,"has_sealed_secret":false}}`, f.name)
+			return
+		}
 		secret := "sk-created-secret"
 		if f.maskedDetail {
 			secret = "sk-***"
@@ -145,6 +164,10 @@ func creationFixture(t *testing.T, kind string) (*App, *creationUpstream, http.H
 			t.Fatal(err)
 		}
 		group = "pro"
+	} else if kind == brickCatKind {
+		if err := a.DB.Model(&account).Updates(map[string]any{"kind": kind, "refresh_token": "", "token": a.seal("uak_test_create")}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	h := a.Router()
 	input := channelCreateInput{RequestID: "aabbccddeeff00112233445566778899", Name: "本地渠道名称", GroupID: group, Protocols: []string{"openai", "responses"}, Enabled: true, TimeoutSeconds: 120, CooldownSeconds: 60}
@@ -152,7 +175,7 @@ func creationFixture(t *testing.T, kind string) (*App, *creationUpstream, http.H
 }
 
 func TestCreateUpstreamChannel(t *testing.T) {
-	for _, kind := range []string{"sub2api", "newapi"} {
+	for _, kind := range []string{"sub2api", "newapi", brickCatKind} {
 		t.Run(kind, func(t *testing.T) {
 			a, upstream, h, cookie, input, base := creationFixture(t, kind)
 			input.CustomMultiplier = floatPointer(0)
@@ -190,8 +213,16 @@ func TestCreateUpstreamChannel(t *testing.T) {
 			if rate.Multiplier == nil || *rate.Multiplier != want || rate.Identity != channelRateIdentity(stored) {
 				t.Fatal("new channel has no immediate rate association")
 			}
-			if strings.Contains(response.Body.String(), "sk-created-secret") || strings.Contains(groups.Body.String(), "access-0") {
+			responses := response.Body.String() + groups.Body.String()
+			if strings.Contains(responses, "sk-created-secret") || strings.Contains(responses, "access-0") || strings.Contains(responses, "uak_test_create") {
 				t.Fatal("credential exposed in response")
+			}
+			if kind == brickCatKind && upstream.details != 0 {
+				t.Fatal("complete creation response must not require key detail access")
+			}
+			var job channelCreation
+			if err := a.DB.First(&job, "request_id = ?", input.RequestID).Error; err != nil || job.Secret != "" || job.ChannelID != stored.ID {
+				t.Fatal("completed job should only reference the saved channel")
 			}
 			response = call(h, "POST", "/api/accounts/1/create-channel", jsonString(input), cookie)
 			if response.Code != 200 || upstream.created != 1 || upstream.posts != 1 {
@@ -210,17 +241,22 @@ func TestCreateUpstreamChannel(t *testing.T) {
 }
 
 func TestCreateUpstreamChannelRecovery(t *testing.T) {
-	for _, scenario := range []string{"local_save", "unknown_200_response", "reveal_failure", "masked_sub2api_detail", "rejected"} {
-		t.Run(scenario, func(t *testing.T) {
-			kind := "sub2api"
-			if scenario == "reveal_failure" {
-				kind = "newapi"
-			}
+	for _, tc := range []struct{ kind, scenario string }{
+		{"sub2api", "local_save"}, {"sub2api", "unknown_200_response"}, {"newapi", "reveal_failure"},
+		{"sub2api", "masked_sub2api_detail"}, {"sub2api", "rejected"},
+		{brickCatKind, "local_save"}, {brickCatKind, "missing_id"}, {brickCatKind, "rejected"},
+	} {
+		t.Run(tc.kind+"/"+tc.scenario, func(t *testing.T) {
+			kind, scenario := tc.kind, tc.scenario
 			a, upstream, h, cookie, input, _ := creationFixture(t, kind)
 			upstream.malformed = scenario == "unknown_200_response"
 			upstream.revealFails = scenario == "reveal_failure"
 			upstream.maskedDetail = scenario == "masked_sub2api_detail"
 			upstream.reject = scenario == "rejected"
+			if scenario == "missing_id" {
+				upstream.createFields = object{"id": nil}
+				upstream.hideList = true
+			}
 			if scenario == "local_save" {
 				if err := a.DB.Callback().Create().Before("gorm:create").Register("test:fail_created_channel", func(tx *gorm.DB) {
 					if _, ok := tx.Statement.Dest.(*Channel); ok {
@@ -240,6 +276,9 @@ func TestCreateUpstreamChannelRecovery(t *testing.T) {
 			if response.Code < 400 || strings.Contains(response.Body.String(), "sk-created-secret") {
 				t.Fatal("unsafe or ignored create failure")
 			}
+			if kind == brickCatKind && upstream.reject && !strings.Contains(response.Body.String(), "Key 写权限") {
+				t.Fatal("missing write permission guidance")
+			}
 			var count int64
 			a.DB.Model(&Channel{}).Count(&count)
 			if count != 0 {
@@ -249,9 +288,10 @@ func TestCreateUpstreamChannelRecovery(t *testing.T) {
 			if err := a.DB.First(&job, "request_id = ?", input.RequestID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "local_save" && (job.Secret == "" || job.Secret == "sk-created-secret") {
+			if (scenario == "local_save" || scenario == "missing_id") && (job.Secret == "" || job.Secret == "sk-created-secret") {
 				t.Fatal("recovery key must be encrypted")
 			}
+			upstream.hideList = false
 			upstream.malformed, upstream.revealFails, upstream.reject = false, false, false
 			if scenario == "local_save" {
 				a.DB.Callback().Create().Remove("test:fail_created_channel")
@@ -266,6 +306,56 @@ func TestCreateUpstreamChannelRecovery(t *testing.T) {
 			}
 			if upstream.posts != wantPosts {
 				t.Fatal("unsafe retry of uncertain creation")
+			}
+			if kind == brickCatKind {
+				var channel Channel
+				if err := a.DB.First(&channel).Error; err != nil {
+					t.Fatal(err)
+				}
+				if key, err := a.unseal(channel.APIKey); err != nil || key != "sk-created-secret" {
+					t.Fatal("retry must retain the one-time key despite masked detail")
+				}
+			}
+		})
+	}
+}
+
+func TestBrickCatRefusesUnusableCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields object
+		status int
+	}{
+		{"missing", object{"key": nil}, 502},
+		{"masked", object{"key": "sk-cre****cret"}, 502},
+		{"personal", object{"key": "uak_test_create"}, 502},
+		{"disabled", object{"status": "disabled"}, 502},
+		{"wrong_name", object{"name": "unrelated"}, 409},
+		{"wrong_group", object{"group_id": 8}, 409},
+		{"lost_response", nil, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, upstream, h, cookie, input, _ := creationFixture(t, brickCatKind)
+			upstream.createFields = tc.fields
+			upstream.malformed = tc.name == "lost_response"
+			create := func() string {
+				t.Helper()
+				w := call(h, "POST", "/api/accounts/1/create-channel", jsonString(input), cookie)
+				body := w.Body.String()
+				if w.Code != tc.status || strings.Contains(body, "sk-created-secret") || strings.Contains(body, "uak_test_create") {
+					t.Fatal("unsafe creation result", w.Code)
+				}
+				return body
+			}
+			create()
+			if _, invalidKey := tc.fields["key"]; invalidKey || upstream.malformed {
+				if !strings.Contains(create(), "#101") {
+					t.Fatal("missing upstream key ID for manual reconciliation")
+				}
+			}
+			var count int64
+			if err := a.DB.Model(&Channel{}).Count(&count).Error; err != nil || count != 0 || upstream.posts != 1 {
+				t.Fatal("invalid key was saved or creation repeated")
 			}
 		})
 	}

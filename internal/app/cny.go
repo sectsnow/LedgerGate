@@ -40,7 +40,7 @@ func (account Account) validCNYConfig() bool {
 	}
 	switch account.CNYMode {
 	case "auto":
-		return account.PaymentCurrency == "CNY"
+		return account.Kind != brickCatKind && account.PaymentCurrency == "CNY"
 	case "manual":
 		return validCNYRate(account.CNYRate) && (account.PaymentCurrency == "" || account.PaymentCurrency == "USD" || account.PaymentCurrency == "CNY")
 	}

@@ -52,6 +52,7 @@ func (doc transferDocument) validate() error {
 		ids[id] = true
 		return true
 	}
+	brickCatIDs := map[uint]bool{}
 	for _, row := range doc.Accounts {
 		if row.Icon != nil {
 			body, _ := prepareAccountIcon(row.Icon.Body)
@@ -60,7 +61,16 @@ func (doc transferDocument) validate() error {
 			}
 		}
 		base, err := validURL(row.BaseURL)
-		if !row.validCNYConfig() || !addID(accountIDs, row.ID) || !transferName(row.Name, 100) || !slices.Contains([]string{"newapi", "sub2api"}, row.Kind) || !slices.Contains([]string{"token", "password"}, row.AuthMode) || err != nil || base != row.BaseURL || row.IntervalSeconds < 30 || row.IntervalSeconds > 86400 || row.QuotaPerUnit <= 0 || row.LowBalance < 0 || len(row.Currency) > 20 || len(row.Username) > 250 || len(row.UserID) > 100 {
+		if authErr := validateAccountAuth(row.Kind, row.AuthMode, row.Credentials.Token); authErr != nil {
+			return authErr
+		}
+		if row.Kind == brickCatKind {
+			brickCatIDs[row.ID] = true
+			if row.Username != "" || row.UserID != "" || row.Credentials != (transferCredentials{Token: row.Credentials.Token}) {
+				return errors.New("积木猫仅支持个人 Key 认证")
+			}
+		}
+		if !row.validCNYConfig() || !addID(accountIDs, row.ID) || !transferName(row.Name, 100) || err != nil || base != row.BaseURL || row.IntervalSeconds < 30 || row.IntervalSeconds > 86400 || row.QuotaPerUnit <= 0 || row.LowBalance < 0 || len(row.Currency) > 20 || len(row.Username) > 250 || len(row.UserID) > 100 {
 			return errors.New("账户配置无效，请检查名称、地址、认证方式和采集间隔")
 		}
 		for _, secret := range []string{row.Credentials.Token, row.Credentials.RefreshToken, row.Credentials.Password, row.Credentials.Cookie} {
@@ -100,6 +110,9 @@ func (doc transferDocument) validate() error {
 		}
 		if len(row.Key) > 8192 || strings.ContainsAny(row.Key, "\x00\r\n") || !doc.IncludeCredentials && row.Key != "" {
 			return errors.New("渠道密钥格式无效")
+		}
+		if row.AccountID != nil && brickCatIDs[*row.AccountID] && row.Key != "" && !validInferenceKey(brickCatKind, row.Key) {
+			return errors.New("积木猫渠道需要完整推理 API Key")
 		}
 	}
 	modelNames := map[string]bool{}

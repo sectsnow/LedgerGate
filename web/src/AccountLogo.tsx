@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Account } from "./api";
+import { accountKindNames, type Account } from "./api";
 import "./account-logo.css";
 
 export default function AccountLogo({ account }: { account: Account }) {
@@ -14,7 +14,7 @@ export default function AccountLogo({ account }: { account: Account }) {
     window.addEventListener("account-logo-updated", refresh);
     return () => window.removeEventListener("account-logo-updated", refresh);
   }, [account.id]);
-  const placeholder = account.kind === "newapi" ? "N" : "S";
+  const placeholder = accountKindNames[account.kind]?.[0] || account.name[0];
   return <div className={`provider-icon ${account.kind}`}>
     {status === "loading" && <span aria-hidden="true">{placeholder}</span>}
     {status === "failed" && <button type="button" className="account-logo-retry" title="网站图标获取失败，点击重试" aria-label={`重新获取${account.name}的网站图标`} onClick={event => {

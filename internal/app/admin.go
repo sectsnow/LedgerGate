@@ -359,6 +359,14 @@ func (a *App) saveAccount(c *gin.Context) {
 	}
 	input.Token = strings.TrimSpace(input.Token)
 	input.RefreshToken = strings.TrimSpace(input.RefreshToken)
+	if err := validateAccountAuth(input.Kind, input.AuthMode, input.Token); err != nil {
+		fail(c, 400, err.Error())
+		return
+	}
+	if input.Kind == brickCatKind && (input.Password != "" || input.Username != "" || input.UserID != "" || input.LoginExtra != "" || input.RefreshToken != "") {
+		fail(c, 400, "积木猫仅支持个人 Key 认证")
+		return
+	}
 	if input.RefreshToken != "" && (input.Kind != "sub2api" || input.Token == "") {
 		fail(c, 400, "Refresh Token 仅用于 Sub2API，请同时填写对应的 Access Token")
 		return
@@ -368,7 +376,7 @@ func (a *App) saveAccount(c *gin.Context) {
 		fail(c, 400, err.Error())
 		return
 	}
-	if strings.TrimSpace(input.Name) == "" || len(input.Name) > 100 || (input.Kind != "newapi" && input.Kind != "sub2api") || (input.AuthMode != "token" && input.AuthMode != "password") || input.IntervalSeconds < 30 || input.IntervalSeconds > 86400 || input.QuotaPerUnit <= 0 || input.LowBalance < 0 || len(input.Currency) > 20 {
+	if strings.TrimSpace(input.Name) == "" || len(input.Name) > 100 || input.IntervalSeconds < 30 || input.IntervalSeconds > 86400 || input.QuotaPerUnit <= 0 || input.LowBalance < 0 || len(input.Currency) > 20 {
 		fail(c, 400, "请检查名称、站点类型、认证方式、配额换算和采集间隔（30–86400 秒）")
 		return
 	}
@@ -393,7 +401,12 @@ func (a *App) saveAccount(c *gin.Context) {
 		account.Password = ""
 		account.LoginExtra = ""
 	}
-	if account.QuotaPerUnit != input.QuotaPerUnit || account.Currency != input.Currency {
+	brickCatSourceChanged := sourceChanged && (input.Kind == brickCatKind || account.Kind == brickCatKind)
+	if brickCatSourceChanged {
+		account.CheckedAt, account.LastError, account.Warnings = nil, "", ""
+		account.Subscriptions, account.Announcements = "", ""
+	}
+	if brickCatSourceChanged || account.QuotaPerUnit != input.QuotaPerUnit || account.Currency != input.Currency {
 		account.resetCNYCollection()
 		account.Balance = nil
 		account.Used = nil
@@ -456,6 +469,10 @@ func (a *App) saveAccount(c *gin.Context) {
 		}
 	}
 	if account.AuthMode == "token" && account.Token == "" {
+		if account.Kind == brickCatKind {
+			fail(c, 400, "请输入积木猫个人 Key")
+			return
+		}
 		fail(c, 400, "请输入账户访问令牌")
 		return
 	}
@@ -677,6 +694,10 @@ func (a *App) saveChannel(c *gin.Context) {
 	if input.AccountID != nil {
 		if a.DB.First(&linkedAccount, *input.AccountID).Error != nil {
 			fail(c, 400, "关联账户不存在")
+			return
+		}
+		if linkedAccount.Kind == brickCatKind && input.APIKey != "" && !validInferenceKey(linkedAccount.Kind, strings.TrimSpace(input.APIKey)) {
+			fail(c, 400, "请填写完整的积木猫推理 API Key，个人 Key 无法用于转发")
 			return
 		}
 	}

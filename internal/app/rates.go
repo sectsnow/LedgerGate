@@ -32,6 +32,13 @@ func channelRateIdentity(channel Channel) string {
 	return digest(channel.BaseURL + "\x00" + channel.APIKey)
 }
 
+func (snapshot *rateSnapshot) setChannelRate(channel Channel, rate upstreamRate) {
+	if snapshot.Channels == nil {
+		snapshot.Channels = map[uint]channelRate{}
+	}
+	snapshot.Channels[channel.ID] = channelRate{upstreamRate: rate, Identity: channelRateIdentity(channel)}
+}
+
 func rateNumber(value any) *float64 {
 	rate, ok := number(value)
 	if !ok || rate < 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
@@ -84,14 +91,14 @@ func (a *App) fetchUpstreamGroups(ctx context.Context, account *Account) (map[st
 	groups := map[string]upstreamRate{}
 	custom := object{}
 	path := "/api/user/self/groups"
-	if account.Kind == "sub2api" {
+	if account.usesV1API() {
 		path = "/api/v1/groups/available"
 	}
 	value, _, err := a.accountRequest(ctx, account, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	if account.Kind == "sub2api" {
+	if account.usesV1API() {
 		items, ok := value.([]any)
 		if !ok {
 			return nil, nil, errors.New("上游分组列表格式无效")
@@ -99,6 +106,9 @@ func (a *App) fetchUpstreamGroups(ctx context.Context, account *Account) (map[st
 		value, _, err = a.accountRequest(ctx, account, http.MethodGet, "/api/v1/groups/rates", nil)
 		if err != nil {
 			return nil, nil, err
+		}
+		if value == nil && account.Kind == brickCatKind {
+			value = object{}
 		}
 		var valid bool
 		custom, valid = value.(map[string]any)
@@ -178,7 +188,7 @@ func (a *App) fetchAccountRates(ctx context.Context, account *Account) (rateSnap
 			for _, item := range items {
 				key := obj(item)
 				groupID, groupName := str(key["group"]), str(key["group"])
-				if account.Kind == "sub2api" {
+				if account.usesV1API() {
 					group := obj(key["group"])
 					groupID = strconv.FormatInt(integer(key["group_id"]), 10)
 					groupName = str(group["name"])
@@ -240,7 +250,7 @@ func (a *App) fetchAccountRates(ctx context.Context, account *Account) (rateSnap
 			return rateSnapshot{}, err
 		}
 		if rate, ok := secretRates[upstreamKeyDigest(account.Kind, secret)]; ok && secret != "" {
-			snapshot.Channels[channel.ID] = channelRate{upstreamRate: rate, Identity: channelRateIdentity(channel)}
+			snapshot.setChannelRate(channel, rate)
 		}
 	}
 	return snapshot, nil

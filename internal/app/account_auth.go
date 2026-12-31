@@ -9,6 +9,29 @@ import (
 	"time"
 )
 
+const brickCatKind = "aibrickcat"
+
+func (account Account) usesV1API() bool {
+	return account.Kind == "sub2api" || account.Kind == brickCatKind
+}
+
+func validateAccountAuth(kind, mode, token string) error {
+	if kind == brickCatKind {
+		if mode != "token" {
+			return errors.New("积木猫仅支持个人 Key 认证")
+		}
+		// 编辑时可留空保留原值，导出的配置包也可以不含凭据。
+		if token != "" && (!strings.HasPrefix(token, "uak_") || len(token) <= 4 || len(token) > 8192 || !completeUpstreamKey(token)) {
+			return errors.New("积木猫请填写以 uak_ 开头的完整个人 Key")
+		}
+		return nil
+	}
+	if (kind != "newapi" && kind != "sub2api") || (mode != "token" && mode != "password") {
+		return errors.New("站点类型或认证方式无效")
+	}
+	return nil
+}
+
 func (a *App) accountRequest(ctx context.Context, account *Account, method, path string, payload any) (any, int, error) {
 	if account.AuthMode == "password" && account.Token == "" && account.Cookie == "" && method == http.MethodGet {
 		if err := a.loginAccount(ctx, account); err != nil {

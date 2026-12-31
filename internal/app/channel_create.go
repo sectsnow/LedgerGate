@@ -153,7 +153,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 			fail(c, 400, "请选择上游当前可用的具体分组")
 			return
 		}
-		if account.Kind == "sub2api" {
+		if account.usesV1API() {
 			id, err := strconv.ParseInt(input.GroupID, 10, 64)
 			if err != nil || id <= 0 {
 				fail(c, 400, "上游分组 ID 无效")
@@ -185,18 +185,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 		c.JSON(200, channel)
 		return
 	}
-	if job.Attempted && job.UpstreamKeyID == 0 {
-		id, err := a.findCreatedKey(ctx, account, job.UpstreamName)
-		if err != nil || id == 0 {
-			fail(c, 409, "上游创建结果尚未确认，请稍后重试查询，或在上游查找密钥“"+job.UpstreamName+"”；不会自动重复生成")
-			return
-		}
-		job.UpstreamKeyID = id
-		if a.DB.WithContext(ctx).Model(&job).Update("upstream_key_id", id).Error != nil {
-			fail(c, 500, "上游密钥已创建，保存进度失败，请使用相同参数重试")
-			return
-		}
-	}
+	var created object
 	if !job.Attempted {
 		if available == nil {
 			available, _, err = a.fetchUpstreamGroups(ctx, account)
@@ -218,7 +207,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 		job.Attempted = true
 		path := "/api/v1/keys"
 		payload := object{"name": job.UpstreamName}
-		if account.Kind == "sub2api" {
+		if account.usesV1API() {
 			payload["group_id"], _ = strconv.ParseInt(input.GroupID, 10, 64)
 		} else {
 			path = "/api/token/"
@@ -229,34 +218,51 @@ func (a *App) createAccountChannel(c *gin.Context) {
 		if createErr != nil {
 			if status >= 400 && status < 500 && status != http.StatusRequestTimeout || errors.Is(createErr, errAccountRejected) {
 				_ = a.DB.Model(&job).Update("attempted", false).Error
+				if account.Kind == brickCatKind && (status == http.StatusForbidden || status == http.StatusUnauthorized) {
+					fail(c, 502, "积木猫拒绝创建密钥，请确认个人 Key 有效，并在「个人接口密钥」中开启 Key 写权限后重试")
+					return
+				}
 				fail(c, 502, "上游拒绝创建密钥（"+createErr.Error()+"），请检查账户权限与分组后重试")
 			} else {
 				fail(c, 502, "上游创建结果待确认，请保持原参数重试查询；不会自动重复生成密钥")
 			}
 			return
 		}
-		job.UpstreamKeyID = integer(obj(value)["id"])
-		if job.UpstreamKeyID <= 0 {
-			job.UpstreamKeyID, err = a.findCreatedKey(ctx, account, job.UpstreamName)
-		}
-		if err != nil || job.UpstreamKeyID <= 0 {
-			fail(c, 502, "上游已接受创建请求，但尚未查到密钥，请保持原参数重试查询")
-			return
-		}
-		if secret := str(obj(value)["key"]); completeUpstreamKey(secret) {
+		created = obj(value)
+		job.UpstreamKeyID = integer(created["id"])
+		// 积木猫仅在创建响应返回明文，先加密保存，再补查缺失的 ID 或详情。
+		secret := str(created["key"])
+		if validInferenceKey(account.Kind, secret) {
 			job.Secret = a.seal(secret)
 		}
-		if a.DB.WithContext(ctx).Model(&job).Updates(map[string]any{"upstream_key_id": job.UpstreamKeyID, "secret": job.Secret}).Error != nil {
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if a.DB.WithContext(saveCtx).Model(&job).Updates(map[string]any{"upstream_key_id": job.UpstreamKeyID, "secret": job.Secret}).Error != nil {
+			fail(c, 500, "上游密钥已创建，保存进度失败，请在上游核对密钥“"+job.UpstreamName+"”")
+			return
+		}
+	}
+	if job.UpstreamKeyID <= 0 {
+		id, err := a.findCreatedKey(ctx, account, job.UpstreamName)
+		if err != nil || id == 0 {
+			if created != nil {
+				fail(c, 502, "上游已接受创建请求，但尚未查到密钥，请保持原参数重试查询")
+				return
+			}
+			fail(c, 409, "上游创建结果尚未确认，请稍后重试查询，或在上游查找密钥“"+job.UpstreamName+"”；不会自动重复生成")
+			return
+		}
+		job.UpstreamKeyID = id
+		if a.DB.WithContext(ctx).Model(&job).Update("upstream_key_id", id).Error != nil {
 			fail(c, 500, "上游密钥已创建，保存进度失败，请使用相同参数重试")
 			return
 		}
 	}
-	key, err := a.fetchImportKey(ctx, account, job.UpstreamKeyID, "")
-	if err != nil && job.Secret != "" && key.ID == job.UpstreamKeyID && key.Name == job.UpstreamName && key.Importable {
-		if secret, decodeErr := a.unseal(job.Secret); decodeErr == nil && completeUpstreamKey(secret) {
-			key.Secret, err = secret, nil
-		}
+	if account.Kind == brickCatKind && job.Secret == "" {
+		fail(c, 502, fmt.Sprintf("积木猫密钥 #%d 已创建，但未取得完整推理 API Key。如有完整密钥，请通过「导入已有密钥」手动录入", job.UpstreamKeyID))
+		return
 	}
+	key, err := a.createdChannelKey(ctx, account, job, created)
 	if err != nil {
 		fail(c, 502, fmt.Sprintf("上游密钥 #%d 已创建，读取完整密钥失败（%s）。可保持原参数重试或使用导入已有密钥", job.UpstreamKeyID, err.Error()))
 		return
@@ -293,10 +299,7 @@ func (a *App) createAccountChannel(c *gin.Context) {
 			}
 		}
 		snapshot := readRateSnapshot(current.Rates)
-		if snapshot.Channels == nil {
-			snapshot.Channels = map[uint]channelRate{}
-		}
-		snapshot.Channels[channel.ID] = channelRate{upstreamRate: rate, Identity: channelRateIdentity(channel)}
+		snapshot.setChannelRate(channel, rate)
 		if err := tx.Model(&current).Update("rates", jsonString(snapshot)).Error; err != nil {
 			return err
 		}
@@ -308,4 +311,29 @@ func (a *App) createAccountChannel(c *gin.Context) {
 	}
 	a.invalidateGatewayConfig()
 	c.JSON(201, channel)
+}
+
+func (a *App) createdChannelKey(ctx context.Context, account *Account, job channelCreation, created object) (upstreamKey, error) {
+	if account.Kind == brickCatKind {
+		// 首次直接校验创建响应，重试或元数据不全时只从详情核对归属和状态。
+		if integer(created["id"]) > 0 && created["status"] != nil && created["name"] != nil && created["group_id"] != nil {
+			key, err := parseUpstreamKey(created, account.Kind, time.Now())
+			if err != nil {
+				return key, err
+			}
+			return a.fetchImportKey(ctx, account, job.UpstreamKeyID, "", key)
+		}
+		secret, err := a.unseal(job.Secret)
+		if err != nil {
+			return upstreamKey{}, err
+		}
+		return a.fetchImportKey(ctx, account, job.UpstreamKeyID, secret, upstreamKey{})
+	}
+	key, err := a.fetchImportKey(ctx, account, job.UpstreamKeyID, "", upstreamKey{})
+	if err != nil && job.Secret != "" && key.ID == job.UpstreamKeyID && key.Name == job.UpstreamName && key.Importable {
+		if secret, decodeErr := a.unseal(job.Secret); decodeErr == nil && completeUpstreamKey(secret) {
+			key.Secret, err = secret, nil
+		}
+	}
+	return key, err
 }

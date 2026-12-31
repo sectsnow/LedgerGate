@@ -296,7 +296,7 @@ func (a *App) syncPricesContext(parent context.Context) (result priceSyncResult,
 	upstream, accountErrors := map[uint]accountPrices{}, map[uint]error{}
 	for id := range usedAccounts {
 		account, exists := accounts[id]
-		if !exists {
+		if !exists || account.Kind == brickCatKind {
 			continue
 		}
 		if !a.claimAccount(id) {

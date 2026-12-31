@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Activity, ArrowUpDown, ChevronDown, ChevronRight, CircleHelp, ExternalLink, History, Pause, Pencil, Play, SearchX, Server, Trash2 } from "lucide-react";
-import { api, type Account, type AccountRow, type AnnouncementPage, type ChannelRow, type UpstreamRate } from "./api";
+import { accountKindNames, api, type Account, type AccountRow, type AnnouncementPage, type ChannelRow, type UpstreamRate } from "./api";
 import AccountCollection from "./AccountCollection";
 import AccountLogo from "./AccountLogo";
 import AccountLogoEditor from "./AccountLogoEditor";
@@ -326,7 +326,7 @@ export function Accounts({
           <Empty
             title={search ? "没有匹配的账户" : "尚未接入上游账户"}
             icon={search ? <SearchX size={25} aria-hidden="true" /> : <Server size={25} aria-hidden="true" />}
-            detail="支持 NewAPI 和 Sub2API，可使用账户令牌或账号密码采集。"
+            detail="支持 NewAPI、Sub2API 和积木猫。积木猫使用个人 Key 接入。"
           />
         </div>
       )}
@@ -352,6 +352,8 @@ const balanceUnits: Record<string, string> = {
   USDT: "USDT",
   积分: "积分",
 };
+
+const brickCatURL = "https://aibrickcat.com";
 
 export function AccountForm({
   row,
@@ -392,6 +394,26 @@ export function AccountForm({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const brickCat = form.kind === "aibrickcat";
+  const hasToken = row?.has_token && row.account.kind === form.kind &&
+    row.account.auth_mode === form.auth_mode && row.account.username === form.username &&
+    row.account.base_url === form.base_url.trim().replace(/\/+$/, "");
+  function changeKind(kind: string) {
+    const toBrickCat = kind === "aibrickcat";
+    if (!brickCat && !toBrickCat) {
+      set("kind", kind);
+      return;
+    }
+    setForm(previous => ({
+      ...previous,
+      kind,
+      base_url: toBrickCat ? brickCatURL : "",
+      auth_mode: "token",
+      cny_mode: toBrickCat && previous.cny_mode === "auto" ? "" : previous.cny_mode,
+      token: "", refresh_token: "", user_id: "", username: "", password: "", login_extra: "", clear_login_extra: false,
+    }));
+    setError("");
+  }
   const tokenPairError = form.auth_mode === "token" && form.kind === "sub2api" && form.refresh_token.trim() && !form.token.trim()
     ? "请同时填写新的 Access Token，以保存这组 Refresh Token。" : "";
   const set = (key: string, value: unknown) =>
@@ -437,10 +459,9 @@ export function AccountForm({
           <Field label="站点类型">
             <select
               value={form.kind}
-              onChange={(e) => set("kind", e.target.value)}
+              onChange={(e) => changeKind(e.target.value)}
             >
-              <option value="newapi">NewAPI</option>
-              <option value="sub2api">Sub2API</option>
+              {Object.entries(accountKindNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select>
           </Field>
           <div className="full">
@@ -457,7 +478,7 @@ export function AccountForm({
               />
             </Field>
           </div>
-          <Field label="认证方式">
+          {!brickCat && <Field label="认证方式">
             <select
               value={form.auth_mode}
               onChange={(e) => set("auth_mode", e.target.value)}
@@ -465,7 +486,7 @@ export function AccountForm({
               <option value="token">账户访问令牌</option>
               <option value="password">账号与密码</option>
             </select>
-          </Field>
+          </Field>}
           {form.kind === "newapi" && (
             <Field label="NewAPI 用户 ID">
               <input
@@ -479,19 +500,21 @@ export function AccountForm({
             <>
               <div className="full">
                 <AccountTokenField
-                  key={form.kind}
+                  key={`${form.kind}-${hasToken}`}
                   label={
-                    form.kind === "sub2api" ? "Access Token" : "账户访问令牌"
+                    brickCat ? "个人 Key" : form.kind === "sub2api" ? "Access Token" : "账户访问令牌"
                   }
                   hint={
-                    row?.has_token
-                      ? "已保存，留空保留。请使用后台账户令牌。"
-                      : "使用站点后台账户令牌。转发 API Key 在渠道中配置。"
+                    brickCat
+                      ? `${hasToken ? "已保存，留空保留。" : ""}填写以 uak_ 开头的个人接口密钥。查询和导入只需只读权限，生成新密钥需开启「Key 写权限」。`
+                      : hasToken
+                        ? "已保存，留空保留。请使用后台账户令牌。"
+                        : "使用站点后台账户令牌。转发 API Key 在渠道中配置。"
                   }
                   accountId={row?.account.id}
                   field="token"
-                  hasSaved={row?.has_token}
-                  required={!row?.has_token}
+                  hasSaved={hasToken}
+                  required={!hasToken}
                   disabled={busy}
                   value={form.token}
                   onChange={value => set("token", value)}
@@ -558,7 +581,7 @@ export function AccountForm({
               </div>
             </>
           )}
-          <Field label="余额单位" hint="标准 NewAPI 和 Sub2API 均选 USD。低余额告警仍按此单位计算。">
+          <Field label="余额单位" hint={brickCat ? "按积木猫显示的余额单位设置，低余额告警使用此单位。" : "标准 NewAPI 和 Sub2API 均选 USD。低余额告警仍按此单位计算。"}>
             <select
               value={customCurrency ? "__custom__" : form.currency}
               onChange={event => {
@@ -577,7 +600,7 @@ export function AccountForm({
               <select value={form.cny_mode} onChange={event => { set("cny_mode", event.target.value); set("payment_currency", ""); }}>
                 <option value="">关闭</option>
                 <option value="manual">手动设置</option>
-                <option value="auto">自动获取充值比例</option>
+                {!brickCat && <option value="auto">自动获取充值比例</option>}
               </select>
             </Field>
             {form.cny_mode === "manual" && <Field label="每 1 站内美元的人民币成本" hint="实付人民币 ÷ 到账额度。例如 100 元到账 100 美元填 1，720 元到账 100 美元填 7.2。">
@@ -630,7 +653,7 @@ export function AccountForm({
           </label>
           <label className="checkbox full">
             <input type="checkbox" checked={form.use_proxy} onChange={e => set("use_proxy", e.target.checked)} />
-            使用全局代理（登录、令牌续期与账户采集）
+            {brickCat ? "使用全局代理（账户采集、密钥读取与创建）" : "使用全局代理（登录、令牌续期与账户采集）"}
           </label>
           <label className="checkbox full">
             <input
@@ -709,7 +732,7 @@ export function AccountDetail({
           ["rates", "倍率"],
           ["subscriptions", "订阅"],
           ["announcements", "公告"],
-        ].map(([id, label]) => (
+        ].filter(([id]) => account.kind !== "aibrickcat" || id === "history" || id === "rates").map(([id, label]) => (
           <button
             key={id}
             aria-pressed={tab === id}

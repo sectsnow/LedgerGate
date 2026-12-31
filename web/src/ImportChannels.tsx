@@ -123,7 +123,9 @@ export default function ImportChannels({
           placeholder="上游只返回掩码时粘贴完整 API Key"
           onChange={(event) => setManualKey(event.target.value)}
         />
-        <small>先选中一把上游密钥，再填写与该密钥 ID 对应的完整 Key；留空时使用上游返回值。</small>
+        <small>{account.kind === "aibrickcat"
+          ? "积木猫只返回掩码时，请单选一把密钥，填写对应的完整推理 API Key。也可在「添加渠道」中生成新密钥。"
+          : "先选中一把上游密钥，再填写与该密钥 ID 对应的完整 Key；留空时使用上游返回值。"}</small>
       </label>
       <div className="import-toolbar">
         <span>
@@ -211,6 +213,7 @@ export default function ImportChannels({
                         <strong>{key.name}</strong>
                         <small className="table-sub">
                           {key.group || "默认分组"} · #{key.id}
+                          {key.masked && key.importable && !key.imported_channel_id ? " · 列表已脱敏" : ""}
                         </small>
                       </td>
                       <td>

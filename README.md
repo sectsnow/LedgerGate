@@ -25,7 +25,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>01 · 账户与告警</h3>
-      <p>接入 NewAPI / Sub2API，集中查看余额、消费、倍率与订阅。支持本地保存网站图标、自动登录与续期，以及余额、采集异常和订阅提醒。</p>
+      <p>接入 NewAPI / Sub2API，集中查看余额、消费、倍率与订阅。积木猫支持用个人 Key 查询余额和分组、导入已有密钥或一键创建渠道。支持本地保存网站图标、自动登录与续期，以及余额、采集异常和订阅提醒。</p>
     </td>
     <td width="50%" valign="top">
       <h3>02 · 渠道与路由</h3>
@@ -59,7 +59,7 @@
 ```yaml
 services:
   ledgergate:
-    image: ghcr.io/sectsnow/ledgergate:0.1.27
+    image: ghcr.io/sectsnow/ledgergate:0.1.28
     restart: unless-stopped
     ports:
       - "8081:8080"

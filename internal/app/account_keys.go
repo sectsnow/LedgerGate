@@ -23,6 +23,7 @@ type upstreamKey struct {
 	Status            string     `json:"status"`
 	ExpiresAt         *time.Time `json:"expires_at"`
 	Importable        bool       `json:"importable"`
+	Masked            bool       `json:"masked,omitempty"`
 	ImportedChannelID uint       `json:"imported_channel_id"`
 	Secret            string     `json:"-"`
 }
@@ -128,6 +129,7 @@ func parseUpstreamKey(data object, kind string, now time.Time) (upstreamKey, err
 		key.Status = "expired"
 	}
 	key.Importable = key.Status == "active"
+	key.Masked = kind == brickCatKind && !completeUpstreamKey(key.Secret)
 	return key, nil
 }
 
@@ -192,7 +194,14 @@ func (a *App) requestAccountKeys(ctx context.Context, account *Account, page, si
 }
 
 func completeUpstreamKey(secret string) bool {
-	return secret != "" && !strings.ContainsAny(secret, "*•…\r\n\t ") && !strings.Contains(secret, "...")
+	return secret != "" && !strings.ContainsAny(secret, "*•…\x00\r\n\t ") && !strings.Contains(secret, "...")
+}
+
+func validInferenceKey(kind, secret string) bool {
+	if kind == brickCatKind && (len(secret) > 8192 || strings.HasPrefix(secret, "uak_")) {
+		return false
+	}
+	return completeUpstreamKey(secret)
 }
 
 func upstreamKeyDigest(kind, secret string) string {
@@ -202,18 +211,56 @@ func upstreamKeyDigest(kind, secret string) string {
 	return digest(secret)
 }
 
-func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64, manualKey string) (upstreamKey, error) {
-	path := fmt.Sprintf("/api/v1/keys/%d", id)
-	if account.Kind == "newapi" {
-		path = fmt.Sprintf("/api/token/%d", id)
+// 个人 Key 可能只有列表读取权限，导入时重新核对所选 ID，整批共用一次分页查询。
+func (a *App) brickCatImportKeys(ctx context.Context, account *Account, selected map[int64]bool) (map[int64]upstreamKey, error) {
+	keys := make(map[int64]upstreamKey, len(selected))
+	seen := 0
+	for page := 1; page <= 100 && len(keys) < len(selected); page++ {
+		items, total, err := a.requestAccountKeys(ctx, account, page, 100)
+		if err != nil {
+			return nil, fmt.Errorf("读取积木猫密钥列表失败（%w）", err)
+		}
+		for _, item := range items {
+			data := obj(item)
+			id := integer(data["id"])
+			if !selected[id] {
+				continue
+			}
+			key, err := parseUpstreamKey(data, account.Kind, time.Now())
+			if err != nil {
+				return nil, err
+			}
+			keys[id] = key
+		}
+		seen += len(items)
+		if seen >= total || len(items) == 0 {
+			break
+		}
 	}
-	value, _, err := a.accountRequest(ctx, account, http.MethodGet, path, nil)
-	if err != nil {
-		return upstreamKey{}, fmt.Errorf("读取密钥 #%d 失败（%w）", id, err)
+	if len(keys) != len(selected) {
+		return nil, errors.New("积木猫列表中未找到全部所选密钥，请重新加载后再导入")
 	}
-	key, err := parseUpstreamKey(obj(value), account.Kind, time.Now())
-	if err != nil {
-		return key, err
+	return keys, nil
+}
+
+func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64, manualKey string, key upstreamKey) (upstreamKey, error) {
+	found := key.ID != 0
+	if !found || key.Importable && key.Masked && manualKey == "" {
+		path := fmt.Sprintf("/api/v1/keys/%d", id)
+		if account.Kind == "newapi" {
+			path = fmt.Sprintf("/api/token/%d", id)
+		}
+		value, _, err := a.accountRequest(ctx, account, http.MethodGet, path, nil)
+		if err != nil {
+			if found {
+				return key, fmt.Errorf("读取积木猫密钥 #%d 详情失败（%w），可单选并手动填写完整推理 API Key", id, err)
+			}
+			return upstreamKey{}, fmt.Errorf("读取密钥 #%d 失败（%w）", id, err)
+		}
+		key, err = parseUpstreamKey(obj(value), account.Kind, time.Now())
+		if err != nil {
+			return key, err
+		}
 	}
 	if key.ID != id {
 		return key, errors.New("上游返回的密钥 ID 不匹配")
@@ -231,7 +278,10 @@ func (a *App) fetchImportKey(ctx context.Context, account *Account, id int64, ma
 		key.Secret = str(obj(value)["key"])
 	}
 	key.Secret = strings.TrimSpace(key.Secret)
-	if !completeUpstreamKey(key.Secret) {
+	if !validInferenceKey(account.Kind, key.Secret) {
+		if account.Kind == brickCatKind {
+			return key, fmt.Errorf("请单选积木猫密钥 #%d 并填写完整推理 API Key，个人 Key 无法用于转发", id)
+		}
 		return key, fmt.Errorf("上游未返回密钥 #%d 的完整内容", id)
 	}
 	return key, nil
@@ -283,6 +333,20 @@ func (a *App) importAccountChannels(c *gin.Context) {
 	for _, channel := range existing {
 		if channel.UpstreamKeyID != nil {
 			known[*channel.UpstreamKeyID] = channel
+			delete(seenKeys, *channel.UpstreamKeyID)
+		}
+	}
+	var listed map[int64]upstreamKey
+	if account.Kind == brickCatKind {
+		if input.ManualKey != "" && !validInferenceKey(account.Kind, input.ManualKey) {
+			fail(c, 400, "请填写完整的积木猫推理 API Key，个人 Key 无法用于转发")
+			return
+		}
+		var err error
+		listed, err = a.brickCatImportKeys(ctx, account, seenKeys)
+		if err != nil {
+			fail(c, 502, err.Error())
+			return
 		}
 	}
 	keys := []upstreamKey{}
@@ -296,7 +360,7 @@ func (a *App) importAccountChannels(c *gin.Context) {
 			skipped = append(skipped, channel)
 			continue
 		}
-		key, err := a.fetchImportKey(ctx, account, id, input.ManualKey)
+		key, err := a.fetchImportKey(ctx, account, id, input.ManualKey, listed[id])
 		if err != nil {
 			fail(c, 502, err.Error())
 			return
@@ -312,6 +376,11 @@ func (a *App) importAccountChannels(c *gin.Context) {
 		if current.Revision != account.Revision {
 			return errors.New("账户配置已更新，请重新加载密钥列表")
 		}
+		var snapshot rateSnapshot
+		if current.Kind == brickCatKind {
+			snapshot = readRateSnapshot(current.Rates)
+		}
+		ratesChanged := false
 		for _, key := range keys {
 			var duplicate *Channel
 			for i := range existing {
@@ -347,7 +416,17 @@ func (a *App) importAccountChannels(c *gin.Context) {
 			} else {
 				created = append(created, channel)
 				existing = append(existing, channel)
+				for _, rate := range snapshot.Groups {
+					if rate.GroupID == key.GroupID {
+						snapshot.setChannelRate(channel, rate)
+						ratesChanged = true
+						break
+					}
+				}
 			}
+		}
+		if ratesChanged && tx.Model(&current).Update("rates", jsonString(snapshot)).Error != nil {
+			return errors.New("保存导入渠道的分组倍率失败")
 		}
 		return nil
 	})

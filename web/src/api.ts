@@ -26,12 +26,13 @@ export async function api<T>(
 }
 
 export type CNYQuote = { cny_rate?: number | null; cny_stale?: boolean; today_cny?: number | null; used_cny?: number | null };
+export const accountKindNames = { newapi: "NewAPI", sub2api: "Sub2API", aibrickcat: "积木猫" };
 export type Account = CNYQuote & {
   cny_mode?: "" | "manual" | "auto";
   payment_currency?: string;
   id: number;
   name: string;
-  kind: "newapi" | "sub2api";
+  kind: keyof typeof accountKindNames;
   base_url: string;
   enabled: boolean;
   use_proxy: boolean;
@@ -124,6 +125,7 @@ export type UpstreamKey = {
   status: string;
   expires_at: string | null;
   importable: boolean;
+  masked?: boolean;
   imported_channel_id: number;
 };
 export type UpstreamKeyPage = {
@@ -363,7 +365,7 @@ export type Announcement = {
   id: string;
   account_id: number;
   account_name: string;
-  kind: "newapi" | "sub2api";
+  kind: Account["kind"];
   title: string;
   content: string;
   mode: string;

@@ -714,8 +714,9 @@ export function ChannelForm({
   const [groupLoading, setGroupLoading] = useState(false);
   const [groupReload, setGroupReload] = useState(0);
   const requestID = useRef("");
-  const createUpstream =
-    !row && form.account_id != null && keySource === "upstream";
+  const linkedAccount = accounts.find(item => item.account.id === form.account_id)?.account;
+  const canGenerateKey = !row && !!linkedAccount;
+  const createUpstream = canGenerateKey && keySource === "upstream";
   useEffect(() => {
     if (!createUpstream) return;
     let active = true;
@@ -743,7 +744,7 @@ export function ChannelForm({
   const set = (key: string, value: unknown) =>
     setForm((previous) => ({ ...previous, [key]: value }));
   return (
-    <Dialog title={row ? "编辑转发渠道" : "添加转发渠道"} close={close}>
+    <Dialog title={row ? "编辑转发渠道" : "添加转发渠道"} close={close} closeDisabled={busy && createUpstream}>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -769,7 +770,7 @@ export function ChannelForm({
                   : "/channels",
               row ? "PUT" : "POST",
               createUpstream
-                ? { ...payload, group_id: groupID, request_id: requestID.current }
+                ? { ...payload, api_key: undefined, group_id: groupID, request_id: requestID.current }
                 : payload,
             );
             await saved();
@@ -861,7 +862,7 @@ export function ChannelForm({
               />
             </Field>
           </div>
-          {!row && form.account_id != null && (
+          {canGenerateKey && (
             <div className="full">
               <Field label="密钥来源">
                 <select
@@ -870,12 +871,7 @@ export function ChannelForm({
                   onChange={(event) => {
                     setKeySource(event.target.value);
                     if (event.target.value === "upstream") {
-                      set(
-                        "base_url",
-                        accounts.find(
-                          (row) => row.account.id === form.account_id,
-                        )?.account.base_url || form.base_url,
-                      );
+                      set("base_url", linkedAccount.base_url);
                     }
                   }}
                 >
@@ -889,7 +885,9 @@ export function ChannelForm({
             <div className="full">
               <Field
                 label="上游分组"
-                hint="将在所选分组创建一把不限额度、不过期的密钥，并加密保存到此渠道。"
+                hint={linkedAccount.kind === "aibrickcat"
+                  ? "个人 Key 需开启「Key 写权限」。积木猫只在创建时返回完整推理密钥，LedgerGate 会立即加密保存到此渠道。"
+                  : "将在所选分组创建一把不限额度、不过期的密钥，并加密保存到此渠道。"}
               >
                 <select
                   required
@@ -945,7 +943,9 @@ export function ChannelForm({
                 hint={
                   row?.has_key
                     ? "已保存，留空保留。更换地址时请重新填写。"
-                    : undefined
+                    : linkedAccount?.kind === "aibrickcat"
+                      ? "填写积木猫推理 API Key，或从账户的「导入渠道」选择已有密钥。"
+                      : undefined
                 }
               >
                 <input
@@ -964,6 +964,7 @@ export function ChannelForm({
               type="number"
               min="1"
               max="600"
+              disabled={busy}
               value={form.timeout_seconds}
               onChange={(e) => set("timeout_seconds", Number(e.target.value))}
             />
@@ -974,6 +975,7 @@ export function ChannelForm({
               type="number"
               min="1"
               max="3600"
+              disabled={busy}
               value={form.cooldown_seconds}
               onChange={(e) => set("cooldown_seconds", Number(e.target.value))}
             />
@@ -981,13 +983,14 @@ export function ChannelForm({
           <label className="checkbox full">
             <input
               type="checkbox"
+              disabled={busy}
               checked={form.enabled}
               onChange={(e) => set("enabled", e.target.checked)}
             />
             启用渠道
           </label>
           <label className="checkbox full">
-            <input type="checkbox" checked={form.use_proxy} onChange={e => set("use_proxy", e.target.checked)} />
+            <input type="checkbox" disabled={busy} checked={form.use_proxy} onChange={e => set("use_proxy", e.target.checked)} />
             使用全局代理（转发、模型同步与模型测试）
           </label>
           {row && (

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpDown, ArrowUpRight, Bell, CalendarClock, CalendarDays, ChevronRight, CircleAlert, CircleCheck, CirclePause, Inbox, LoaderCircle, Megaphone, Wallet } from "lucide-react";
-import { api, type AccountRow, type ActivityPage, type Alert, type AlertPage, type Announcement, type AnnouncementPage, type Data } from "./api";
+import { accountKindNames, api, type AccountRow, type ActivityPage, type Alert, type AlertPage, type Announcement, type AnnouncementPage, type Data } from "./api";
 import { Pagination, SearchInput } from "./WorkspaceControls";
 import "./monitor-activity.css";
 
@@ -66,12 +66,12 @@ export function AnnouncementList({ rows, dialog: Dialog }: { rows: Announcement[
     {!rows.length ? <Empty icon={<Megaphone size={25} aria-hidden="true" />}>暂无上游公告。这里只显示上游已返回的公告，请检查账户采集状态。</Empty> : <div className="monitor-list">{rows.map(row => <article className="monitor-entry" key={row.id}>
       <span className="monitor-symbol"><Megaphone size={16} aria-hidden="true" /></span>
       <div className="monitor-entry-body"><button className="announcement-title" onClick={() => setSelected(row)}>{row.title}</button><p className="announcement-preview">{announcementText(row.content)}</p>
-        <div className="monitor-meta"><span>{row.account_name} · {row.kind === "newapi" ? "NewAPI" : "Sub2API"}</span><span>{row.published_at ? date(row.published_at) : "发布时间未提供"}</span>{row.mode && <span className="badge">{row.mode}</span>}{row.stale && <span className="badge low">上次可用数据</span>}</div>
+        <div className="monitor-meta"><span>{row.account_name} · {accountKindNames[row.kind]}</span><span>{row.published_at ? date(row.published_at) : "发布时间未提供"}</span>{row.mode && <span className="badge">{row.mode}</span>}{row.stale && <span className="badge low">上次可用数据</span>}</div>
         <button className="text-button" onClick={() => setSelected(row)} aria-label={`查看公告 ${row.title}`}>查看全文<ChevronRight size={13} /></button>
       </div>
     </article>)}</div>}
     {selected && <Dialog title={selected.title} close={() => setSelected(null)}><div className="announcement-detail">
-      <p className="field-hint">{selected.account_name} · {selected.kind === "newapi" ? "NewAPI" : "Sub2API"}</p>
+      <p className="field-hint">{selected.account_name} · {accountKindNames[selected.kind]}</p>
       <p className="field-hint">发布：{date(selected.published_at)}{selected.updated_at ? ` · 更新：${date(selected.updated_at)}` : ""}</p>
       <p className="field-hint">账户最近采集：{date(selected.collected_at)}{selected.stale ? " · 当前为上次可用数据" : ""}</p>
       <div className="announcement-content">{announcementText(selected.content) || "上游未提供正文。"}</div>
